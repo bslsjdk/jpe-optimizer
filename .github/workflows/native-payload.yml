@@ -171,9 +171,10 @@ jobs:
   jar:
     name: mod jar
     needs: [desktop, android]
-    # A missing platform is reported by the verification step, not by skipping
-    # the whole jar: shipping five of six platforms is useful, shipping nothing
-    # is not. Android is the exception and is asserted below.
+    # A missing desktop platform is reported by the verification step rather than
+    # skipping the jar: shipping most platforms is useful, shipping nothing is not.
+    # Android is the exception and is asserted below, because a jar without it
+    # cannot work on a phone at all.
     if: always() && needs.android.result == 'success'
     runs-on: ubuntu-latest
     steps:
@@ -267,6 +268,8 @@ jobs:
   server:
     name: dedicated server smoke test
     needs: jar
+    # Nothing to test when the jar was never produced.
+    if: needs.jar.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
