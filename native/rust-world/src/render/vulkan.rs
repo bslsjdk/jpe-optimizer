@@ -811,6 +811,12 @@ vk_fns! {
     vkQueueSubmit: fn(Queue, u32, *const SubmitInfo, u64) -> i32;
 }
 
+// The loader is reached through dlopen/dlsym, which only exist on POSIX.
+// Asking the linker for libc by name is fine on Linux and macOS and fatal on
+// Windows: MSVC has no c.lib, so the whole cdylib fails to link (LNK1181).
+// The declaration is therefore gated to the platforms that provide it; the
+// Windows build does not include this backend's loader path.
+#[cfg(not(windows))]
 #[link(name = "c")]
 extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
