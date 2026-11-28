@@ -298,8 +298,7 @@ jobs:
           set -o pipefail
           mkdir -p server-run
           # A minimal server.properties so the run is bounded and deterministic.
-          # A minimal server.properties so the run is bounded and deterministic.
-          # Written with printf rather than a heredoc: a heredoc body must sit at
+          # Written with echo rather than a heredoc: a heredoc body must sit at
           # column zero, which would break out of this YAML block scalar.
           { echo 'level-type=minecraft:normal'
             echo 'level-seed=424242'
