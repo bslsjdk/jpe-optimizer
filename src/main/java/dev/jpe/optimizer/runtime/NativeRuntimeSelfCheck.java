@@ -17,12 +17,26 @@ public final class NativeRuntimeSelfCheck {
 
     private NativeRuntimeSelfCheck() {}
 
-    /** @return true when the bundled runtime loaded and answered the ABI probe. */
+    /**
+     * Loads the bundled runtime once at startup and reports what it found.
+     *
+     * <p>In strict mode ({@code jpe.nativeStrict}, the default) a failure to load
+     * aborts startup with the platform and the reason. A tester needs to know
+     * immediately that the payload is not working, not discover it an hour later
+     * by noticing the game runs at the same speed as before.
+     *
+     * @return true when the bundled runtime loaded and answered the ABI probe
+     * @throws IllegalStateException in strict mode when it did not
+     */
     public static boolean logBundledRuntime() {
         Path library = NativeLibraryLoader.resolve();
         if (library == null) {
-            LOGGER.log(System.Logger.Level.WARNING,
-                    "Native runtime: not found (no bundled resource, no override, no local build)");
+            String message = "Native runtime: not found (no bundled resource, no override, "
+                    + "no local build) on platform " + NativeLibraryLoader.platformDirectory();
+            if (NativeLibraryLoader.strict()) {
+                throw new IllegalStateException(message);
+            }
+            LOGGER.log(System.Logger.Level.WARNING, message);
             return false;
         }
         try (NativeRuntime runtime = NativeRuntime.load(library)) {
@@ -35,8 +49,12 @@ public final class NativeRuntimeSelfCheck {
                     runtime.supportsAquiferXoroshiroOffsets());
             return true;
         } catch (Throwable failure) {
-            LOGGER.log(System.Logger.Level.WARNING,
-                    "Native runtime failed to load from " + library, failure);
+            String message = "Native runtime failed to load from " + library
+                    + " (platform " + NativeLibraryLoader.platformDirectory() + "): " + failure;
+            if (NativeLibraryLoader.strict()) {
+                throw new IllegalStateException(message, failure);
+            }
+            LOGGER.log(System.Logger.Level.WARNING, message, failure);
             return false;
         }
     }
