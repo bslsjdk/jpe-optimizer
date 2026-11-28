@@ -39,6 +39,10 @@ public final class JPEOptimizer {
         // Proves the native payload shipped inside this jar can be unpacked and
         // linked on a dedicated server, independent of whether any worldgen path
         // has asked for it yet.
+        // One line that says whether the native path is live, printed before
+        // anything else can fail. In strict mode a missing payload throws here,
+        // so the game stops at startup instead of running at Java speed.
+        LOGGER.info("JPE native path: {}", dev.jpe.optimizer.runtime.NativeLibraryLoader.describe());
         NativeRuntimeSelfCheck.logBundledRuntime();
         LOGGER.info("JPE density kernels: {}", DensityVectorRuntime.initialize());
     }
