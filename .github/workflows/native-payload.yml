@@ -134,6 +134,37 @@ jobs:
           cargo build --release --target ${{ matrix.target }} \
             --manifest-path native/rust-runtime/Cargo.toml
 
+      # The .so cannot be executed on this runner (it is bionic, the runner is
+      # glibc), so the checks here are the ones that are meaningful off-device:
+      # the ELF is aarch64, it needs bionic rather than glibc, and every symbol the
+      # Java binding resolves through FFM is actually exported. A library that is
+      # missing an export fails at first use on the phone, which is exactly the
+      # failure that is expensive to discover there.
+      - name: Verify the Android library exports the ABI the Java side needs
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          lib="native/rust-world/target/${{ matrix.target }}/release/libjpe_world.so"
+          echo "=== ELF header ==="
+          "$TOOLCHAIN/llvm-readelf" -h "$lib" | grep -E "Class|Machine|Type"
+          echo "=== exported jpe_ symbols ==="
+          "$TOOLCHAIN/llvm-nm" -D --defined-only "$lib" | grep -c " T jpe_" || true
+          # The Java binding calls these by name; a missing one is a load-time
+          # failure on the device, not a compile error here.
+          missing=0
+          for sym in jpe_world_abi_version jpe_world_renderer_create \
+                     jpe_pipeline_create jpe_pipeline_frame; do
+            if ! "$TOOLCHAIN/llvm-nm" -D --defined-only "$lib" | grep -q " T $sym"; then
+              echo "MISSING EXPORT: $sym" >&2
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "ERROR: the Android library does not export the Java ABI" >&2
+            exit 1
+          fi
+          echo "OK: every symbol the Java binding needs is exported"
+
       - name: Verify the libraries are Android, not glibc
         run: |
           set -euo pipefail
