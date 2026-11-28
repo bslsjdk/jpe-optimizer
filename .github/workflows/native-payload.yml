@@ -298,16 +298,18 @@ jobs:
           set -o pipefail
           mkdir -p server-run
           # A minimal server.properties so the run is bounded and deterministic.
-          cat > server-run/server.properties <<'EOF'
-level-type=minecraft:normal
-level-seed=424242
-online-mode=false
-max-players=1
-view-distance=6
-simulation-distance=4
-spawn-protection=0
-sync-chunk-writes=false
-EOF
+          # A minimal server.properties so the run is bounded and deterministic.
+          printf '%s\n' \
+            'level-type=minecraft:normal' \
+            'level-seed=424242' \
+            'online-mode=false' \
+            'max-players=1' \
+            'view-distance=6' \
+            'simulation-distance=4' \
+            'spawn-protection=0' \
+            'sync-chunk-writes=false' \
+            > server-run/server.properties
+          cat server-run/server.properties
           # The mod jar is added to the run's classpath the way a player adds it to
           # mods/: through the run configuration's mod source, not by hand.
           cp downloaded/*.jar server-run/jpe-optimizer.jar
