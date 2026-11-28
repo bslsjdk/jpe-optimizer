@@ -210,9 +210,11 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.2.1"
 
       - name: Build the mod jar
-        run: ./gradlew --no-daemon build stageNatives -x test
+        run: gradle --no-daemon build stageNatives -x test
 
       - name: Verify the jar carries every platform
         run: |
@@ -288,6 +290,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.2.1"
 
       # runServer is NeoForge's own dedicated-server entry point: it assembles a
       # real server, loads every mod in the runtime classpath, and would fail on a
@@ -319,7 +323,7 @@ jobs:
           # world exists, so the job cannot hang on a world that never finishes.
           ( sleep 420; pkill -f 'net.minecraft.server' || true ) &
           set +e
-          ./gradlew --no-daemon runServer --stacktrace 2>&1 | tee server.log
+          gradle --no-daemon runServer --stacktrace 2>&1 | tee server.log
           status=${PIPESTATUS[0]}
           set -e
           echo "gradle exit: $status"
