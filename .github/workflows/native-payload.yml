@@ -268,8 +268,8 @@ jobs:
   server:
     name: dedicated server smoke test
     needs: jar
-    # Nothing to test when the jar was never produced.
-    if: needs.jar.result == 'success'
+    # Run whenever a jar exists, even if an unrelated desktop leg failed.
+    if: always() && needs.jar.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -296,72 +296,89 @@ jobs:
         with:
           gradle-version: "9.2.1"
 
-      # runServer is NeoForge's own dedicated-server entry point: it assembles a
-      # real server, loads every mod in the runtime classpath, and would fail on a
-      # missing or malformed mod. `--nogui` is what a headless runner can do.
-      - name: Start the server with the mod and stop after a world loads
-        timeout-minutes: 25
-        run: |
-          set -o pipefail
-          mkdir -p server-run
-          # A minimal server.properties so the run is bounded and deterministic.
-          # Written with echo rather than a heredoc: a heredoc body must sit at
-          # column zero, which would break out of this YAML block scalar.
-          { echo 'level-type=minecraft:normal'
-            echo 'level-seed=424242'
-            echo 'online-mode=false'
-            echo 'max-players=1'
-            echo 'view-distance=6'
-            echo 'simulation-distance=4'
-            echo 'spawn-protection=0'
-            echo 'sync-chunk-writes=false'
-          } > server-run/server.properties
-          cat server-run/server.properties
-          # The mod jar is added to the run's classpath the way a player adds it to
-          # mods/: through the run configuration's mod source, not by hand.
-          cp downloaded/*.jar server-run/jpe-optimizer.jar
-          echo "jar under test:"; ls -l server-run/jpe-optimizer.jar
-          unzip -l server-run/jpe-optimizer.jar | grep -E 'META-INF/natives|neoforge.mods.toml' || true
-          # Give the server a bounded life: it is asked to stop as soon as the
-          # world exists, so the job cannot hang on a world that never finishes.
-          ( sleep 420; pkill -f 'net.minecraft.server' || true ) &
-          set +e
-          gradle --no-daemon runServer --stacktrace 2>&1 | tee server.log
-          status=${PIPESTATUS[0]}
-          set -e
-          echo "gradle exit: $status"
-
-      - name: Assert the mod and its native payload loaded
+      # Put the jar where a player would: straight into the run directory the
+      # NeoForge server uses as its game directory. This is the same thing as
+      # copying it into mods/ on a real install.
+      - name: Install the jar into the server mods folder
         run: |
           set -euo pipefail
-          echo '--- mod loading ---'
-          grep -iE 'jpe_optimizer|JPE Optimizer' server.log | head -40 || true
-          echo '--- native payload ---'
-          grep -iE 'jpe-optimizer-natives|jpe native|libjpe|native runtime|unpack' server.log | head -40 || true
-          echo '--- density mode ---'
-          grep -iE 'native final-density|nativeFinalDensity|density kernels' server.log | head -20 || true
+          mkdir -p run/mods
+          cp downloaded/*.jar run/mods/jpe-optimizer.jar
+          ls -l run/mods/
+          unzip -l run/mods/jpe-optimizer.jar | grep -E "META-INF/natives|neoforge.mods.toml" || true
 
+      - name: Start the server and stop it once a world exists
+        timeout-minutes: 30
+        run: |
+          set -o pipefail
+          # A bounded server.properties so the run cannot hang on world creation.
+          { echo "level-type=minecraft:normal"
+            echo "level-seed=424242"
+            echo "online-mode=false"
+            echo "max-players=1"
+            echo "view-distance=6"
+            echo "simulation-distance=4"
+            echo "spawn-protection=0"
+          } > run/server.properties
+          cat run/server.properties
+          # Ask the server to stop as soon as it has prepared a world. Without
+          # this the job waits for a human to type /stop.
+          ( for i in $(seq 1 60); do
+              sleep 10
+              if grep -qE "Done \(|Preparing spawn area" server.log 2>/dev/null; then
+                sleep 20
+                pkill -f "net.minecraft.server" || true
+                break
+              fi
+            done ) &
+          set +e
+          gradle --no-daemon runServer --stacktrace 2>&1 | tee server.log
+          echo "gradle exit: $?"
+          set -e
+
+      - name: Report what the server saw
+        run: |
+          echo "=== mod loading ==="
+          grep -iE "jpe_optimizer|JPE Optimizer" server.log | head -40 || true
+          echo "=== native path ==="
+          grep -iE "JPE native path|Native runtime|libjpe|unpack|natives" server.log | head -40 || true
+          echo "=== density ==="
+          grep -iE "density kernels|nativeFinalDensity|final-density" server.log | head -20 || true
+          echo "=== failures ==="
+          grep -iE "UnsatisfiedLinkError|Unable to unpack|IllegalStateException|No native|No world engine" server.log | head -20 || true
+
+      - name: Assert the jar works on a real server
+        run: |
+          set -euo pipefail
           fail=0
-          if ! grep -qi 'JPE Optimizer initialized' server.log; then
-            echo 'ERROR: the mod never initialised' >&2; fail=1
+          if ! grep -qi "JPE Optimizer initialized" server.log; then
+            echo "FAIL: the mod never initialised" >&2; fail=1
           fi
-          # A native library that cannot be loaded shows up as an UnsatisfiedLinkError
-          # or a failed unpack; either means the jar is not self-contained.
-          if grep -qiE 'UnsatisfiedLinkError|Unable to unpack the bundled native|no native payload' server.log; then
-            echo 'ERROR: the bundled native payload did not load' >&2; fail=1
+          # The startup summary is the contract: it names the platform and both
+          # payload paths. Its absence means the mod ran without a native path.
+          if ! grep -q "JPE native path" server.log; then
+            echo "FAIL: no native path summary was logged" >&2; fail=1
           fi
-          if ! grep -qiE 'Done \(|Preparing spawn area|Starting minecraft server' server.log; then
-            echo 'ERROR: the server never got as far as preparing a world' >&2; fail=1
+          if grep -qE "MISSING" <(grep "JPE native path" server.log); then
+            echo "FAIL: the startup summary reports a missing payload" >&2; fail=1
           fi
-          if [ "$fail" -ne 0 ]; then exit 1; fi
-          echo 'OK: a dedicated Minecraft server started with the mod and loaded its native payload'
+          if grep -qiE "UnsatisfiedLinkError|Unable to unpack the bundled native" server.log; then
+            echo "FAIL: the bundled payload did not load" >&2; fail=1
+          fi
+          if ! grep -qiE "Done \(|Preparing spawn area|Starting minecraft server" server.log; then
+            echo "FAIL: the server never reached world preparation" >&2; fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then
+            echo "--- last 120 log lines ---"
+            tail -120 server.log
+            exit 1
+          fi
+          echo "OK: a dedicated server started with the jar and loaded its native payload"
 
-      - name: Upload server log
+      - name: Upload the server log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dedicated-server-log
-          path: |
-            server.log
-            run/server.log
+          path: server.log
           if-no-files-found: warn
