@@ -823,8 +823,20 @@ extern "C" {
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
+#[cfg(windows)]
+extern "system" {
+    fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+}
+
+#[cfg(not(windows))]
 const RTLD_NOW: c_int = 2;
 
+/// Opens the Vulkan loader.
+///
+/// <p>On Windows the loader is `vulkan-1.dll` and is reached through
+/// `LoadLibraryA`, not `dlopen`: the POSIX symbols do not exist in the MSVC
+/// runtime, so referring to them at all is a compile error there.
+#[cfg(not(windows))]
 fn open_vulkan() -> Result<*mut c_void, RenderError> {
     // The loader ships as `libvulkan.so.1`; the unversioned name only exists
     // with the `-dev` package, so try both before giving up.
@@ -836,6 +848,19 @@ fn open_vulkan() -> Result<*mut c_void, RenderError> {
         }
     }
     Err(RenderError::BackendUnavailable("vulkan: libvulkan not loadable"))
+}
+
+#[cfg(windows)]
+fn open_vulkan() -> Result<*mut c_void, RenderError> {
+    // The Windows loader is a plain DLL with a stable name.
+    for name in [c"vulkan-1.dll", c"vulkan-1"] {
+        // SAFETY: plain loader call with a static, NUL-terminated name.
+        let handle = unsafe { LoadLibraryA(name.as_ptr()) };
+        if !handle.is_null() {
+            return Ok(handle as *mut c_void);
+        }
+    }
+    Err(RenderError::BackendUnavailable("vulkan: vulkan-1.dll not loadable"))
 }
 
 fn vk_err(code: i32) -> RenderError {
