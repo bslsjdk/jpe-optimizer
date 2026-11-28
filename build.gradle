@@ -30,6 +30,16 @@ neoForge {
             programArgument '--nogui'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
+        // A dedicated server that loads the packaged jar instead of the class
+        // directories. A development run has no META-INF/natives, so the strict
+        // loader refuses to start: correct for a developer, useless for checking
+        // the artifact. This is the run type that answers "does the download work".
+        packagedServer {
+            server()
+            programArgument '--nogui'
+            systemProperty 'jpe.nativeStrict', 'true'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
         configureEach { logLevel = org.slf4j.event.Level.INFO }
     }
     mods { "${mod_id}" { sourceSet(sourceSets.main) } }
