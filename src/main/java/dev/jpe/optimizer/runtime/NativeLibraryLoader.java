@@ -267,6 +267,30 @@ public final class NativeLibraryLoader {
         return null;
     }
 
+    /**
+     * One-line summary of what the native path resolved to on this machine.
+     *
+     * <p>Printed once at startup. It exists so a tester can answer "did the
+     * payload load" by reading a single line, instead of grepping a busy log for
+     * four different messages and guessing.
+     */
+    public static String describe() {
+        String platform = platformDirectory();
+        Path runtime = resolve(RUNTIME_LIBRARY);
+        Path world = resolve(WORLD_LIBRARY);
+        String kernels;
+        try {
+            kernels = dev.jpe.optimizer.vector.DensityVectorRuntime.initialize();
+        } catch (RuntimeException | LinkageError failure) {
+            kernels = "unavailable: " + failure.getClass().getSimpleName();
+        }
+        return "platform=" + platform
+                + " runtime=" + (runtime == null ? "MISSING" : runtime)
+                + " world=" + (world == null ? "MISSING" : world)
+                + " strict=" + strict()
+                + " kernels="" + kernels + """;
+    }
+
     /** Test hook: forgets every memoized answer. */
     static void resetForTests() {
         synchronized (LOCK) {
