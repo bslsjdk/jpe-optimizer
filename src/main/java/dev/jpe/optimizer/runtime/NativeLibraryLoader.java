@@ -39,6 +39,26 @@ public final class NativeLibraryLoader {
     /** System property that forces a platform directory, mainly for tests. */
     public static final String PLATFORM_PROPERTY = "jpe.nativePlatform";
 
+    /**
+     * Strict mode: a missing payload throws instead of returning null.
+     *
+     * <p>Default {@code true} while the native path is under test. A silent
+     * fallback is the single worst failure mode here: the game starts, plays
+     * normally, and quietly does none of the work the mod exists for. When
+     * something is wrong the run has to stop with the reason in the log, not
+     * continue at Java speed and leave the tester guessing.
+     *
+     * <p>Set {@code -Djpe.nativeStrict=false} for a build meant for players, where
+     * a missing payload should degrade instead of refusing to start.
+     */
+    public static final String STRICT_PROPERTY = "jpe.nativeStrict";
+
+    /** True when a missing or unusable native payload must abort startup. */
+    public static boolean strict() {
+        String raw = System.getProperty(STRICT_PROPERTY);
+        return raw == null || raw.isBlank() || Boolean.parseBoolean(raw.trim());
+    }
+
     /** Crate name of the density/perlin kernels. */
     public static final String RUNTIME_LIBRARY = "jpe_runtime";
 
@@ -86,9 +106,14 @@ public final class NativeLibraryLoader {
             Path resolved = bundled != null ? bundled : findDevelopmentBuild(baseName);
             RESOLVED.put(baseName, resolved);
             if (resolved == null) {
-                System.getLogger(NativeLibraryLoader.class.getName()).log(System.Logger.Level.WARNING,
-                        "No native {0} for platform {1}: the jar carries no payload for it "
-                                + "and no development build exists", baseName, platformDirectory());
+                String message = "No native " + baseName + " for platform " + platformDirectory()
+                        + ": the jar carries no payload for it and no development build exists. "
+                        + "Set -D" + STRICT_PROPERTY + "=false to allow a Java-only run.";
+                if (strict()) {
+                    throw new IllegalStateException(message);
+                }
+                System.getLogger(NativeLibraryLoader.class.getName())
+                        .log(System.Logger.Level.WARNING, message);
             } else {
                 System.getLogger(NativeLibraryLoader.class.getName()).log(System.Logger.Level.INFO,
                         "Native {0} resolved to {1} (platform {2})",
