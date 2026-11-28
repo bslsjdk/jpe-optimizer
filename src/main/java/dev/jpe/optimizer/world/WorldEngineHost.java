@@ -120,8 +120,20 @@ public final class WorldEngineHost {
         this.minecraft = minecraft;
     }
 
-    /** Explicit opt-in for the continuous host, separate from the library path. */
+    /**
+     * Whether the continuous host attaches. On unless explicitly set to false.
+     *
+     * <p>It used to require {@code -Djpe.worldHost=true}. That made a jar in
+     * {@code mods/} do nothing at all unless the player knew the flag, which is
+     * exactly the silent no-op this project keeps trying to avoid.
+     */
     public static final String ENABLE_PROPERTY = "jpe.worldHost";
+
+    /** True when the host should attach; on unless explicitly disabled. */
+    public static boolean enabledByDefault() {
+        String raw = System.getProperty(ENABLE_PROPERTY);
+        return raw == null || raw.isBlank() || Boolean.parseBoolean(raw.trim());
+    }
 
     /**
      * Opt-in for the on-screen present path. When true, the renderer is created on the
@@ -146,27 +158,37 @@ public final class WorldEngineHost {
      * @return the host, or {@code null} when disabled.
      */
     public static WorldEngineHost initOnClient() {
-        if (!Boolean.getBoolean(ENABLE_PROPERTY)) {
+        // On by default. A jar dropped into mods/ cannot rely on the player editing
+        // JVM arguments: if the host needs a flag to attach, it never attaches and
+        // the mod is a no-op that still costs startup time. Set
+        // -Djpe.worldHost=false to leave the client entirely alone.
+        if (!enabledByDefault()) {
             // Do not touch Minecraft.getInstance() at all here: this branch also runs
             // under gameTestServer (whose dist may report CLIENT), and returning before
             // any client call keeps that path identical to before this class existed.
-            LOGGER.info("world host disabled (set -D{}=true to attach it to the client)", ENABLE_PROPERTY);
+            LOGGER.info("world host disabled by -D{}=false", ENABLE_PROPERTY);
             return null;
         }
         Minecraft minecraft = Minecraft.getInstance();
         Optional<Path> library = RustWorldBridge.configuredLibrary();
         if (library.isEmpty()) {
-            if (RustWorldBridge.required()) {
-                LOGGER.error("jpe.worldRequired=true but jpe.worldLibrary is unset; world host disabled");
-            } else {
-                LOGGER.info("no jpe.worldLibrary configured; world host idle (set -Djpe.worldLibrary to enable)");
+            String message = "No world engine library for platform "
+                    + dev.jpe.optimizer.runtime.NativeLibraryLoader.platformDirectory()
+                    + ": the jar carries no payload for it. Set -Djpe.nativeStrict=false "
+                    + "to allow a Java-only run.";
+            if (dev.jpe.optimizer.runtime.NativeLibraryLoader.strict()) {
+                throw new IllegalStateException(message);
             }
+            LOGGER.error(message);
             return null;
         }
         WorldEngineHost host;
         try {
             host = create(library.get(), Config.defaults(), minecraft);
         } catch (RuntimeException | Error construction) {
+            if (dev.jpe.optimizer.runtime.NativeLibraryLoader.strict()) {
+                throw construction;
+            }
             LOGGER.error("world host failed to start; continuing without it", construction);
             return null;
         }
