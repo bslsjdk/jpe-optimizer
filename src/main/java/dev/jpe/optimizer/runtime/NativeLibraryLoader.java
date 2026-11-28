@@ -85,6 +85,15 @@ public final class NativeLibraryLoader {
             Path bundled = extractBundled(baseName);
             Path resolved = bundled != null ? bundled : findDevelopmentBuild(baseName);
             RESOLVED.put(baseName, resolved);
+            if (resolved == null) {
+                System.getLogger(NativeLibraryLoader.class.getName()).log(System.Logger.Level.WARNING,
+                        "No native {0} for platform {1}: the jar carries no payload for it "
+                                + "and no development build exists", baseName, platformDirectory());
+            } else {
+                System.getLogger(NativeLibraryLoader.class.getName()).log(System.Logger.Level.INFO,
+                        "Native {0} resolved to {1} (platform {2})",
+                        baseName, resolved, platformDirectory());
+            }
             return resolved;
         }
     }
@@ -118,12 +127,20 @@ public final class NativeLibraryLoader {
     }
 
     /**
-     * True when this JVM runs on Android. Android reports {@code os.name=Linux}, so
-     * the check looks for files that only exist on Android rather than trusting the
-     * OS name. A Pojav-style launcher runs a real HotSpot JVM, so the JVM vendor is
-     * not a reliable signal either.
+     * True when this JVM runs on Android.
+     *
+     * <p>Android reports {@code os.name=Linux}, so the OS name proves nothing. The
+     * reliable signal is {@code os.version}: every Android JVM is started with
+     * {@code -Dos.version=Android-<release>} by the launcher, and that property
+     * survives every sandbox the game runs in. File-system probes are kept only as
+     * a fallback, because a launcher may put the game inside a proot/chroot where
+     * {@code /system} is not visible even though the process is on Android.
      */
     public static boolean isAndroid() {
+        String version = System.getProperty("os.version", "").toLowerCase(Locale.ROOT);
+        if (version.contains("android")) {
+            return true;
+        }
         if (Files.exists(Path.of("/system/build.prop")) || Files.isDirectory(Path.of("/system/app"))) {
             return true;
         }
