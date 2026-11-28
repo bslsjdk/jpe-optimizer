@@ -64,13 +64,26 @@ public final class NativeFinalDensityHooks {
     }
 
     /**
-     * True when the density kernels can actually be loaded here. This is the gate
-     * that keeps {@code auto} honest: promising a native path that cannot link
-     * would turn every chunk into a logged failure.
+     * True when the native density path can actually be used here.
+     *
+     * <p>Two conditions, and both matter. The cdylib has to resolve for this
+     * platform, and the kernels behind it have to be usable: when the Vector API
+     * module is not resolved the runtime reports a scalar fallback, and taking the
+     * native path in that state is slower than leaving Java alone. A default that
+     * turns itself on and then costs time is worse than a default that stays off.
      */
     private static boolean nativeAvailable() {
         try {
-            return dev.jpe.optimizer.runtime.NativeLibraryLoader.resolve() != null;
+            if (dev.jpe.optimizer.runtime.NativeLibraryLoader.resolve() == null) {
+                return false;
+            }
+        } catch (RuntimeException | LinkageError unavailable) {
+            return false;
+        }
+        try {
+            String diagnostic = dev.jpe.optimizer.vector.DensityVectorRuntime.initialize();
+            return diagnostic != null && !diagnostic.toLowerCase(java.util.Locale.ROOT)
+                    .contains("scalar fallback");
         } catch (RuntimeException | LinkageError unavailable) {
             return false;
         }
