@@ -333,8 +333,18 @@ jobs:
       - name: Inspect the jar under test
         run: |
           set -euo pipefail
+          echo "=== artifacts received ==="
+          ls -l downloaded/
           mkdir -p staged
-          cp downloaded/*.jar staged/jpe-optimizer.jar
+          # The upload glob includes the sources jar, so pick the runnable one by
+          # name instead of letting a two-file cp treat the target as a directory.
+          jar=$(find downloaded -name '*.jar' ! -name '*sources*' | head -1)
+          if [ -z "$jar" ]; then
+            echo "ERROR: no runnable jar among the artifacts" >&2
+            exit 1
+          fi
+          echo "using: $jar"
+          cp "$jar" staged/jpe-optimizer.jar
           ls -l staged/
           echo "=== payload ==="
           unzip -l staged/jpe-optimizer.jar | grep -E "META-INF/natives|neoforge.mods.toml" || true
