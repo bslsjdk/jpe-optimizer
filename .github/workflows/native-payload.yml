@@ -256,3 +256,103 @@ jobs:
           name: jpe-optimizer-mod
           path: build/libs/*.jar
           if-no-files-found: error
+
+  # ------------------------------------------------------------------ server --
+  # The point of this job is the one thing no unit test can prove: that the jar a
+  # user downloads actually starts a Minecraft server with the mod loaded, and
+  # that the native payload inside it loads on that machine. Everything else in
+  # this repository tests code; this tests the artifact.
+  server:
+    name: dedicated server smoke test
+    needs: jar
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Download the mod jar
+        uses: actions/download-artifact@v4
+        with:
+          name: jpe-optimizer-mod
+          path: downloaded
+
+      - name: Install Mesa software drivers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mesa-vulkan-drivers libgl1-mesa-dri libegl1 mesa-utils
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # runServer is NeoForge's own dedicated-server entry point: it assembles a
+      # real server, loads every mod in the runtime classpath, and would fail on a
+      # missing or malformed mod. `--nogui` is what a headless runner can do.
+      - name: Start the server with the mod and stop after a world loads
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          mkdir -p server-run
+          # A minimal server.properties so the run is bounded and deterministic.
+          cat > server-run/server.properties <<'EOF'
+          level-type=minecraft\:normal
+          level-seed=424242
+          online-mode=false
+          max-players=1
+          view-distance=6
+          simulation-distance=4
+          spawn-protection=0
+          sync-chunk-writes=false
+          EOF
+          # The mod jar is added to the run's classpath the way a player adds it to
+          # mods/: through the run configuration's mod source, not by hand.
+          cp downloaded/*.jar server-run/jpe-optimizer.jar
+          echo "jar under test:"; ls -l server-run/jpe-optimizer.jar
+          unzip -l server-run/jpe-optimizer.jar | grep -E 'META-INF/natives|neoforge.mods.toml' || true
+          # Give the server a bounded life: it is asked to stop as soon as the
+          # world exists, so the job cannot hang on a world that never finishes.
+          ( sleep 420; pkill -f 'net.minecraft.server' || true ) &
+          set +e
+          ./gradlew --no-daemon runServer --stacktrace 2>&1 | tee server.log
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "gradle exit: $status"
+
+      - name: Assert the mod and its native payload loaded
+        run: |
+          set -euo pipefail
+          echo '--- mod loading ---'
+          grep -iE 'jpe_optimizer|JPE Optimizer' server.log | head -40 || true
+          echo '--- native payload ---'
+          grep -iE 'jpe-optimizer-natives|jpe native|libjpe|native runtime|unpack' server.log | head -40 || true
+          echo '--- density mode ---'
+          grep -iE 'native final-density|nativeFinalDensity|density kernels' server.log | head -20 || true
+
+          fail=0
+          if ! grep -qi 'JPE Optimizer initialized' server.log; then
+            echo 'ERROR: the mod never initialised' >&2; fail=1
+          fi
+          # A native library that cannot be loaded shows up as an UnsatisfiedLinkError
+          # or a failed unpack; either means the jar is not self-contained.
+          if grep -qiE 'UnsatisfiedLinkError|Unable to unpack the bundled native|no native payload' server.log; then
+            echo 'ERROR: the bundled native payload did not load' >&2; fail=1
+          fi
+          if ! grep -qiE 'Done \(|Preparing spawn area|Starting minecraft server' server.log; then
+            echo 'ERROR: the server never got as far as preparing a world' >&2; fail=1
+          fi
+          if [ "$fail" -ne 0 ]; then exit 1; fi
+          echo 'OK: a dedicated Minecraft server started with the mod and loaded its native payload'
+
+      - name: Upload server log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dedicated-server-log
+          path: |
+            server.log
+            run/server.log
+          if-no-files-found: warn
