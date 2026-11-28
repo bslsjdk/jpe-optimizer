@@ -20,7 +20,15 @@ public final class DensityVectorRuntime {
         Optional<Module> module = ModuleLayer.boot().findModule(MODULE);
         if (module.isEmpty()) {
             activeKernel = null;
-            diagnostic = "scalar fallback; jdk.incubator.vector is not resolved";
+            // The message has to say what to do about it. `jdk.incubator.vector` is
+            // an incubator module: the JVM does not resolve it unless the launcher
+            // passes --add-modules, so on a launcher that does not, this is always
+            // the diagnostic and the vector path never runs. Naming the flag turns
+            // a silent slow-down into an actionable line.
+            diagnostic = "scalar fallback; " + MODULE + " is not resolved "
+                    + "(launch the game with --add-modules=" + MODULE + " to enable the "
+                    + "vector path)";
+            JPEOptimizer.LOGGER.warn("{}", diagnostic);
             return diagnostic;
         }
         try {
