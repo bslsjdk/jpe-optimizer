@@ -276,8 +276,22 @@ public final class NativeLibraryLoader {
      */
     public static String describe() {
         String platform = platformDirectory();
-        Path runtime = resolve(RUNTIME_LIBRARY);
-        Path world = resolve(WORLD_LIBRARY);
+        // A summary must never be the thing that fails: this is diagnostic output,
+        // and strict mode throws from resolve(). Reporting the failure is the point,
+        // throwing from here would turn a clear message into a mod-loading crash.
+        Path runtime;
+        Path world;
+        try {
+            runtime = resolve(RUNTIME_LIBRARY);
+        } catch (RuntimeException | LinkageError unavailable) {
+            return "platform=" + platform + " runtime=UNRESOLVED("
+                    + unavailable.getMessage() + ") world=unknown strict=" + strict();
+        }
+        try {
+            world = resolve(WORLD_LIBRARY);
+        } catch (RuntimeException | LinkageError unavailable) {
+            world = null;
+        }
         String kernels;
         try {
             kernels = dev.jpe.optimizer.vector.DensityVectorRuntime.initialize();
