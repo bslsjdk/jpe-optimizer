@@ -37,6 +37,14 @@ neoForge {
         packagedServer {
             server()
             programArgument '--nogui'
+            // Replace the inherited class-directory mod source with the packaged jar:
+            // this run exists to prove the artifact, and only the jar carries
+            // META-INF/natives for the loader to unpack.
+            mods {
+                "${mod_id}" {
+                    source jar
+                }
+            }
             systemProperty 'jpe.nativeStrict', 'true'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
