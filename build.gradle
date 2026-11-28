@@ -42,7 +42,7 @@ neoForge {
             // META-INF/natives for the loader to unpack.
             mods {
                 "${mod_id}" {
-                    source jar
+                    source jar.archiveFile
                 }
             }
             systemProperty 'jpe.nativeStrict', 'true'
