@@ -330,18 +330,25 @@ jobs:
       # Put the jar where a player would: straight into the run directory the
       # NeoForge server uses as its game directory. This is the same thing as
       # copying it into mods/ on a real install.
-      - name: Install the jar into the server mods folder
+      - name: Inspect the jar under test
         run: |
           set -euo pipefail
-          mkdir -p run/mods
-          cp downloaded/*.jar run/mods/jpe-optimizer.jar
-          ls -l run/mods/
-          unzip -l run/mods/jpe-optimizer.jar | grep -E "META-INF/natives|neoforge.mods.toml" || true
+          mkdir -p staged
+          cp downloaded/*.jar staged/jpe-optimizer.jar
+          ls -l staged/
+          echo "=== payload ==="
+          unzip -l staged/jpe-optimizer.jar | grep -E "META-INF/natives|neoforge.mods.toml" || true
 
       - name: Start the server and stop it once a world exists
         timeout-minutes: 30
         run: |
           set -o pipefail
+          # ModDevGradle uses `run/` as the game directory. It may already exist as
+          # a file in a cached workspace, so remove it before making the directory.
+          rm -rf run
+          mkdir -p run/mods
+          cp staged/jpe-optimizer.jar run/mods/jpe-optimizer.jar
+          ls -l run/mods/
           # A bounded server.properties so the run cannot hang on world creation.
           { echo "level-type=minecraft:normal"
             echo "level-seed=424242"
