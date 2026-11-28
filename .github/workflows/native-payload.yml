@@ -299,16 +299,17 @@ jobs:
           mkdir -p server-run
           # A minimal server.properties so the run is bounded and deterministic.
           # A minimal server.properties so the run is bounded and deterministic.
-          printf '%s\n' \
-            'level-type=minecraft:normal' \
-            'level-seed=424242' \
-            'online-mode=false' \
-            'max-players=1' \
-            'view-distance=6' \
-            'simulation-distance=4' \
-            'spawn-protection=0' \
-            'sync-chunk-writes=false' \
-            > server-run/server.properties
+          # Written with printf rather than a heredoc: a heredoc body must sit at
+          # column zero, which would break out of this YAML block scalar.
+          { echo 'level-type=minecraft:normal'
+            echo 'level-seed=424242'
+            echo 'online-mode=false'
+            echo 'max-players=1'
+            echo 'view-distance=6'
+            echo 'simulation-distance=4'
+            echo 'spawn-protection=0'
+            echo 'sync-chunk-writes=false'
+          } > server-run/server.properties
           cat server-run/server.properties
           # The mod jar is added to the run's classpath the way a player adds it to
           # mods/: through the run configuration's mod source, not by hand.
