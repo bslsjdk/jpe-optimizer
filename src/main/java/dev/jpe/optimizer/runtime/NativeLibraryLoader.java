@@ -288,7 +288,7 @@ public final class NativeLibraryLoader {
                 + " runtime=" + (runtime == null ? "MISSING" : runtime)
                 + " world=" + (world == null ? "MISSING" : world)
                 + " strict=" + strict()
-                + " kernels=\"" + kernels + "\"";
+                + " kernels=" + kernels;
     }
 
     /** Test hook: forgets every memoized answer. */
