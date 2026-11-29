@@ -78,6 +78,12 @@ const FORMAT_R8G8B8A8_UNORM: u32 = 37;
 /// reinterpret the bits and the atlas lookup would read garbage.
 const FORMAT_R32_UINT: u32 = 98;
 const FORMAT_D32_SFLOAT: u32 = 126;
+/// VK_FORMAT_D24_UNORM_S8_UINT.
+const FORMAT_D24_UNORM_S8_UINT: u32 = 129;
+/// VK_FORMAT_D16_UNORM.
+const FORMAT_D16_UNORM: u32 = 124;
+/// `VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT`.
+const FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x0000_0010;
 
 const IMAGE_TILING_OPTIMAL: u32 = 0;
 const IMAGE_TYPE_2D: u32 = 1;
@@ -144,6 +150,22 @@ const COMPARE_OP_NEVER: u32 = 0;
 const MEMORY_PROPERTY_DEVICE_LOCAL: u32 = 0x0000_0001;
 const MEMORY_PROPERTY_HOST_VISIBLE: u32 = 0x0000_0002;
 const MEMORY_PROPERTY_HOST_COHERENT: u32 = 0x0000_0004;
+/// `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`.
+///
+/// Mobile drivers publish depth/stencil attachments in a lazily-allocated type
+/// only. An allocator that insists on `DEVICE_LOCAL` therefore finds nothing for
+/// the depth image, even though the driver is perfectly willing to back it — the
+/// allocation just has to be made with this flag and a zero size.
+const MEMORY_PROPERTY_LAZILY_ALLOCATED: u32 = 0x0000_0008;
+
+/// Memory-type preference for anything the CPU has to write or read directly
+/// (vertex/index/staging/readback buffers). Coherent host-visible first, then
+/// plain host-visible; `Renderer::memory_type` falls back to whatever the
+/// driver does allow rather than failing the frame.
+const HOST_STAGING: &[u32] = &[
+    MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT,
+    MEMORY_PROPERTY_HOST_VISIBLE,
+];
 
 const IMAGE_ASPECT_COLOR: u32 = 0x1;
 const IMAGE_ASPECT_DEPTH: u32 = 0x2;
@@ -254,6 +276,14 @@ struct MemoryAllocateInfo {
     p_next: *const c_void,
     allocation_size: u64,
     memory_type_index: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct FormatProperties {
+    linear_tiling_features: u32,
+    optimal_tiling_features: u32,
+    buffer_features: u32,
 }
 
 #[repr(C)]
@@ -751,6 +781,7 @@ vk_fns! {
     vkGetPhysicalDeviceProperties: fn(PhysicalDevice, *mut c_void) -> ();
     vkGetPhysicalDeviceQueueFamilyProperties: fn(PhysicalDevice, *mut u32, *mut QueueFamilyProperties) -> ();
     vkGetPhysicalDeviceMemoryProperties: fn(PhysicalDevice, *mut PhysicalDeviceMemoryProperties) -> ();
+    vkGetPhysicalDeviceFormatProperties: fn(PhysicalDevice, u32, *mut FormatProperties) -> ();
     vkCreateDevice: fn(PhysicalDevice, *const DeviceCreateInfo, *const c_void, *mut Device) -> i32;
     vkDestroyDevice: fn(Device, *const c_void) -> ();
     vkGetDeviceQueue: fn(Device, u32, u32, *mut Queue) -> ();
@@ -885,21 +916,29 @@ fn open_vulkan() -> Result<*mut c_void, RenderError> {
     Err(RenderError::BackendUnavailable("vulkan: vulkan-1.dll not loadable"))
 }
 
+/// Map a raw `VkResult` to [`RenderError`].
+///
+/// The numbers are the Vulkan ones verbatim (`VK_ERROR_*` count down from -1 in
+/// declaration order). An earlier revision of this function was shifted by one,
+/// which labelled `OUT_OF_DEVICE_MEMORY` as "initialisation failed" and
+/// `MEMORY_MAP_FAILED` as out-of-memory. A wrong label on a real failure is
+/// worse than no label: it sends the next reader after the wrong subsystem.
 fn vk_err(code: i32) -> RenderError {
     match code {
-        -1 => RenderError::OutOfMemory,
-        -2 => RenderError::BackendUnavailable("vulkan: initialisation failed"),
-        -3 => RenderError::BackendUnavailable("vulkan: device lost"),
-        -4 => RenderError::BackendUnavailable("vulkan: device lost"),
-        -5 => RenderError::OutOfMemory,
+        -1 => RenderError::OutOfMemory, // OUT_OF_HOST_MEMORY
+        -2 => RenderError::OutOfMemory, // OUT_OF_DEVICE_MEMORY
+        -3 => RenderError::BackendUnavailable("vulkan: initialisation failed"),
+        -4 => RenderError::DeviceLost, // DEVICE_LOST
+        -5 => RenderError::BackendUnavailable("vulkan: memory map failed"),
         -6 => RenderError::BackendUnavailable("vulkan: layer not present"),
         -7 => RenderError::Unsupported("vulkan: extension not present"),
         -8 => RenderError::Unsupported("vulkan: feature not present"),
         -9 => RenderError::BackendUnavailable(
             "vulkan: no usable driver (VK_ERROR_INCOMPATIBLE_DRIVER: loader found no ICD)",
         ),
-        -11 => RenderError::OutOfMemory,
-        -12 => RenderError::BackendUnavailable("vulkan: operation failed"),
+        -10 => RenderError::Api("vulkan: too many objects"),
+        -11 => RenderError::Unsupported("vulkan: format not supported"),
+        -12 => RenderError::Api("vulkan: fragmented pool"),
         _ => RenderError::Api("vulkan: call failed"),
     }
 }
@@ -938,6 +977,57 @@ fn read_device_props(fns: &VkFns, phys: PhysicalDevice) -> DeviceProps {
         max_image_dimension_2d: max_dim,
         device_name: name,
     }
+}
+
+/// Pick a depth-attachment format this device really supports.
+///
+/// The render pass, the depth image and its view all have to agree, and a
+/// driver is free to support only some depth formats. Asking
+/// `vkGetPhysicalDeviceFormatProperties` up front means an unsupported format is
+/// a startup failure with a name, instead of a `vkCreateRenderPass`/framebuffer
+/// error that later reads as "the backend is unavailable".
+fn choose_depth_format(fns: &VkFns, phys: PhysicalDevice) -> Result<u32, RenderError> {
+    const CANDIDATES: [u32; 3] = [FORMAT_D32_SFLOAT, FORMAT_D24_UNORM_S8_UINT, FORMAT_D16_UNORM];
+    for format in CANDIDATES {
+        let mut props = FormatProperties::default();
+        unsafe { (fns.vkGetPhysicalDeviceFormatProperties)(phys, format, &mut props) };
+        if props.optimal_tiling_features & FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT != 0 {
+            return Ok(format);
+        }
+    }
+    Err(RenderError::BackendUnavailable(
+        "vulkan: driver supports no depth-attachment format (D32/D24S8/D16 all rejected)",
+    ))
+}
+
+/// Choose a memory type index for a resource.
+///
+/// `preferences` are tried in order as exact flag masks. When none matches and
+/// `fallback` is set, the first type the driver does allow wins: a mobile driver
+/// may expose a resource only in a type that lacks the flags a desktop driver
+/// would have used, and refusing that is how a renderer ends up created and then
+/// failing every frame. Buffers the CPU must touch pass `fallback = false`, since
+/// a type without `HOST_VISIBLE` cannot be mapped and the error belongs at the
+/// allocation, not three calls later at `vkMapMemory`.
+fn pick_memory_type(
+    types: &[u32],
+    type_bits: u32,
+    preferences: &[u32],
+    fallback: bool,
+) -> Option<u32> {
+    for wanted in preferences {
+        for (i, flags) in types.iter().enumerate() {
+            if type_bits & (1 << i) != 0 && flags & *wanted == *wanted {
+                return Some(i as u32);
+            }
+        }
+    }
+    if !fallback {
+        return None;
+    }
+    (0..types.len())
+        .find(|i| type_bits & (1 << *i) != 0)
+        .map(|i| i as u32)
 }
 
 struct GpuMesh {
@@ -979,6 +1069,8 @@ pub struct VulkanRenderer {
     command_pool: CommandPool,
     command_buffer: CommandBuffer,
     render_pass: u64,
+    /// Depth-attachment format chosen from what this device supports.
+    depth_format: u32,
     pipeline_layout: u64,
     pipeline: u64,
     sampler: u64,
@@ -1179,7 +1271,11 @@ impl VulkanRenderer {
                 &mut descriptor_set_layout,
             ))?;
 
-            // Render pass: colour plus a 32-bit depth attachment.
+            // Depth format first: the render pass, the depth image and its view
+            // must all use the same one, and the driver decides which exist.
+            let depth_format = choose_depth_format(&fns, physical_device)?;
+
+            // Render pass: colour plus a depth attachment.
             let attachments = [
                 AttachmentDescription {
                     flags: 0,
@@ -1194,7 +1290,7 @@ impl VulkanRenderer {
                 },
                 AttachmentDescription {
                     flags: 0,
-                    format: FORMAT_D32_SFLOAT,
+                    format: depth_format,
                     samples: SAMPLE_COUNT_1,
                     load_op: ATTACHMENT_LOAD_OP_CLEAR,
                     store_op: ATTACHMENT_STORE_OP_DONT_CARE,
@@ -1282,6 +1378,7 @@ impl VulkanRenderer {
                 command_pool,
                 command_buffer,
                 render_pass,
+                depth_format,
                 pipeline_layout,
                 pipeline,
                 sampler,
@@ -1330,7 +1427,7 @@ impl VulkanRenderer {
         let (buffer, memory) = self.create_buffer(
             bytes.len() as u64,
             BUFFER_USAGE_INDEX,
-            MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT,
+            HOST_STAGING,
         )?;
         self.write_buffer(memory, bytes)?;
         self.shared_ib = buffer;
@@ -1351,7 +1448,7 @@ impl VulkanRenderer {
         let (staging, staging_memory) = self.create_buffer(
             pixels.len() as u64,
             BUFFER_USAGE_TRANSFER_SRC,
-            MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT,
+            HOST_STAGING,
         )?;
         if let Err(e) = self.write_buffer(staging_memory, &pixels) {
             unsafe {
@@ -1381,7 +1478,10 @@ impl VulkanRenderer {
         let mut image = 0u64;
         unsafe { check((fns.vkCreateImage)(device, &image_ci, null(), &mut image))? };
 
-        let created = unsafe { self.create_image_memory(image) }.and_then(|memory| {
+        let created = unsafe {
+            self.create_image_memory(image, &[MEMORY_PROPERTY_DEVICE_LOCAL])
+        }
+        .and_then(|memory| {
             let range = ImageSubresourceRange {
                 aspect_mask: IMAGE_ASPECT_COLOR,
                 base_mip_level: 0,
@@ -1601,20 +1701,37 @@ impl VulkanRenderer {
         Ok(())
     }
 
-    /// Allocate and bind device-local memory for an image.
+    /// Allocate and bind memory for an image.
+    ///
+    /// `preferences` are tried in order and the driver's own fallback is used when
+    /// none matches, because a mobile driver may expose an image's only allowed
+    /// type with flags a desktop driver would not have used. Depth attachments on
+    /// tilers are the concrete case: they live in a lazily-allocated type, whose
+    /// allocation must be requested with a zero size.
     ///
     /// # Safety
     /// `image` must be a live image created on this renderer's device.
-    unsafe fn create_image_memory(&self, image: u64) -> Result<u64, RenderError> {
+    unsafe fn create_image_memory(
+        &self,
+        image: u64,
+        preferences: &[u32],
+    ) -> Result<u64, RenderError> {
         let mut req: MemoryRequirements = unsafe { zeroed() };
         unsafe { (self.fns.vkGetImageMemoryRequirements)(self.device, image, &mut req) };
-        let index = self
-            .memory_type(req.memory_type_bits, MEMORY_PROPERTY_DEVICE_LOCAL)
-            .ok_or(RenderError::BackendUnavailable("vulkan: no device-local memory"))?;
+        let Some(index) = self.memory_type(req.memory_type_bits, preferences, true) else {
+            return Err(RenderError::BackendUnavailable(
+                "vulkan: driver allows no memory type for this image",
+            ));
+        };
+        let lazy = self
+            .memory_type_flags(index)
+            .is_some_and(|flags| flags & MEMORY_PROPERTY_LAZILY_ALLOCATED != 0);
         let ai = MemoryAllocateInfo {
             s_type: STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             p_next: null(),
-            allocation_size: req.size,
+            // A lazily-allocated allocation must ask for zero bytes; every other
+            // type rejects a zero size.
+            allocation_size: if lazy { 0 } else { req.size.max(1) },
             memory_type_index: index,
         };
         let mut memory = 0u64;
@@ -1623,6 +1740,15 @@ impl VulkanRenderer {
             check((self.fns.vkBindImageMemory)(self.device, image, memory, 0))?;
         }
         Ok(memory)
+    }
+
+    /// Flags of one memory type, if the driver reported it.
+    fn memory_type_flags(&self, index: u32) -> Option<u32> {
+        let count = (self.memory_properties.memory_type_count as usize).min(32);
+        if (index as usize) >= count {
+            return None;
+        }
+        Some(self.memory_properties.memory_types[index as usize].property_flags)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1819,19 +1945,22 @@ impl VulkanRenderer {
         }
     }
 
-    fn memory_type(&self, type_bits: u32, wanted: u32) -> Option<u32> {
-        for i in 0..self.memory_properties.memory_type_count {
-            if type_bits & (1 << i) != 0 {
-                let t = self.memory_properties.memory_types[i as usize];
-                if t.property_flags & wanted == wanted {
-                    return Some(i);
-                }
-            }
-        }
-        None
+    /// Pick an allowed memory type for a resource (see [`pick_memory_type`]).
+    fn memory_type(&self, type_bits: u32, preferences: &[u32], fallback: bool) -> Option<u32> {
+        let count = (self.memory_properties.memory_type_count as usize).min(32);
+        let types: Vec<u32> = self.memory_properties.memory_types[..count]
+            .iter()
+            .map(|t| t.property_flags)
+            .collect();
+        pick_memory_type(&types, type_bits, preferences, fallback)
     }
 
-    fn create_buffer(&self, size: u64, usage: u32, wanted: u32) -> Result<(u64, u64), RenderError> {
+    fn create_buffer(
+        &self,
+        size: u64,
+        usage: u32,
+        wanted: &[u32],
+    ) -> Result<(u64, u64), RenderError> {
         let ci = BufferCreateInfo {
             s_type: STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             p_next: null(),
@@ -1846,14 +1975,16 @@ impl VulkanRenderer {
         unsafe { check((self.fns.vkCreateBuffer)(self.device, &ci, null(), &mut buffer))?; }
         let mut req: MemoryRequirements = unsafe { zeroed() };
         unsafe { (self.fns.vkGetBufferMemoryRequirements)(self.device, buffer, &mut req) };
-        let Some(index) = self.memory_type(req.memory_type_bits, wanted) else {
+        let Some(index) = self.memory_type(req.memory_type_bits, wanted, false) else {
             unsafe { (self.fns.vkDestroyBuffer)(self.device, buffer, null()) };
-            return Err(RenderError::BackendUnavailable("vulkan: no suitable memory type"));
+            return Err(RenderError::BackendUnavailable(
+                "vulkan: no memory type the driver allows for this buffer",
+            ));
         };
         let ai = MemoryAllocateInfo {
             s_type: STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             p_next: null(),
-            allocation_size: req.size,
+            allocation_size: req.size.max(1),
             memory_type_index: index,
         };
         let mut memory = 0u64;
@@ -1900,7 +2031,9 @@ impl VulkanRenderer {
         };
         let mut image = 0u64;
         unsafe { check((self.fns.vkCreateImage)(self.device, &image_ci, null(), &mut image))?; }
-        let image_memory = match unsafe { self.create_image_memory(image) } {
+        let image_memory = match unsafe {
+            self.create_image_memory(image, &[MEMORY_PROPERTY_DEVICE_LOCAL])
+        } {
             Ok(m) => m,
             Err(e) => {
                 unsafe { (self.fns.vkDestroyImage)(self.device, image, null()) };
@@ -1938,7 +2071,7 @@ impl VulkanRenderer {
             p_next: null(),
             flags: 0,
             image_type: IMAGE_TYPE_2D,
-            format: FORMAT_D32_SFLOAT,
+            format: self.depth_format,
             extent: Extent3D { width, height, depth: 1 },
             mip_levels: 1,
             array_layers: 1,
@@ -1952,7 +2085,14 @@ impl VulkanRenderer {
         };
         let mut depth_image = 0u64;
         unsafe { check((self.fns.vkCreateImage)(self.device, &depth_ci, null(), &mut depth_image))? };
-        let depth_memory = match unsafe { self.create_image_memory(depth_image) } {
+        // Depth first prefers device-local, then the lazily-allocated type mobile
+        // drivers publish for depth attachments (and only for those).
+        let depth_memory = match unsafe {
+            self.create_image_memory(
+                depth_image,
+                &[MEMORY_PROPERTY_DEVICE_LOCAL, MEMORY_PROPERTY_LAZILY_ALLOCATED],
+            )
+        } {
             Ok(m) => m,
             Err(e) => {
                 unsafe {
@@ -1970,7 +2110,7 @@ impl VulkanRenderer {
             flags: 0,
             image: depth_image,
             view_type: IMAGE_VIEW_TYPE_2D,
-            format: FORMAT_D32_SFLOAT,
+            format: self.depth_format,
             components: ComponentMapping {
                 r: COMPONENT_SWIZZLE_IDENTITY,
                 g: COMPONENT_SWIZZLE_IDENTITY,
@@ -2007,7 +2147,7 @@ impl VulkanRenderer {
 
         let readback_size = width as u64 * height as u64 * 4;
         let (readback_buffer, readback_memory) =
-            self.create_buffer(readback_size, BUFFER_USAGE_TRANSFER_SRC, MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT)?;
+            self.create_buffer(readback_size, BUFFER_USAGE_TRANSFER_SRC, HOST_STAGING)?;
 
         self.target = Some(FrameTarget {
             extent: [width, height],
@@ -2043,6 +2183,35 @@ impl VulkanRenderer {
     /// Name reported by the driver for the selected physical device.
     pub fn device_name(&self) -> &str {
         &self.device_name
+    }
+
+    /// One-line dump of the driver's memory-type/heap layout.
+    ///
+    /// Allocation failures are the one class of Vulkan bug that cannot be read
+    /// off the call site: the same code path succeeds on a desktop driver and
+    /// fails on a phone because the flags it asks for are not the flags that
+    /// driver publishes. Printing the layout once turns "status -3" into a fact.
+    pub fn memory_layout(&self) -> String {
+        let count = (self.memory_properties.memory_type_count as usize).min(32);
+        let mut types = String::new();
+        for (i, t) in self.memory_properties.memory_types[..count].iter().enumerate() {
+            if i > 0 {
+                types.push(',');
+            }
+            types.push_str(&format!("0x{:x}", t.property_flags));
+        }
+        let heaps = (self.memory_properties.memory_heap_count as usize).min(16);
+        let total: u64 = self.memory_properties.memory_heaps[..heaps]
+            .iter()
+            .map(|h| h.size)
+            .sum();
+        format!(
+            "{} types=[{}] heaps={} totalMiB={}",
+            self.device_name,
+            types,
+            heaps,
+            total / (1024 * 1024)
+        )
     }
 
     fn record_and_submit(&mut self) -> Result<(), RenderError> {
@@ -2291,6 +2460,8 @@ impl Renderer for VulkanRenderer {
 
     fn capabilities(&self) -> Capabilities { self.capabilities }
 
+    fn memory_report(&self) -> Option<String> { Some(self.memory_layout()) }
+
     fn begin_frame(&mut self, extent: [u32; 2]) -> Result<(), RenderError> {
         if extent[0] == 0 || extent[1] == 0 {
             return Err(RenderError::InvalidMesh);
@@ -2319,8 +2490,9 @@ impl Renderer for VulkanRenderer {
             v.write_le(&mut vertex_bytes[i * Vertex::STRIDE..(i + 1) * Vertex::STRIDE]);
         }
         let (vb, vbm) = self.create_buffer(
-            vertex_bytes.len() as u64, BUFFER_USAGE_VERTEX,
-            MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT,
+            vertex_bytes.len() as u64,
+            BUFFER_USAGE_VERTEX,
+            HOST_STAGING,
         )?;
         self.write_buffer(vbm, &vertex_bytes)?;
 
@@ -2459,6 +2631,56 @@ mod tests {
         let mut section = ChunkSection::new();
         section.set(0, 0, 0, 1);
         build_section_mesh(&section, [0, 0, 0])
+    }
+
+    /// A mobile driver's real layout for a depth image: the only advertised type
+    /// is lazily allocated, which carries neither DEVICE_LOCAL nor HOST_VISIBLE.
+    /// Insisting on DEVICE_LOCAL there is what made every frame return
+    /// `BackendUnavailable` on the phone while the desktop CI stayed green.
+    #[test]
+    fn depth_memory_prefers_lazy_type_on_tilers() {
+        let types = [MEMORY_PROPERTY_LAZILY_ALLOCATED, MEMORY_PROPERTY_HOST_VISIBLE];
+        let picked = pick_memory_type(
+            &types,
+            0b01,
+            &[MEMORY_PROPERTY_DEVICE_LOCAL, MEMORY_PROPERTY_LAZILY_ALLOCATED],
+            true,
+        );
+        assert_eq!(picked, Some(0), "the lazily-allocated type is the one offered");
+
+        // A desktop layout offers DEVICE_LOCAL, which stays the first choice.
+        let desktop = [MEMORY_PROPERTY_DEVICE_LOCAL, MEMORY_PROPERTY_HOST_VISIBLE];
+        assert_eq!(
+            pick_memory_type(&desktop, 0b11, &[MEMORY_PROPERTY_DEVICE_LOCAL], true),
+            Some(0)
+        );
+    }
+
+    /// Buffers the CPU maps must never silently land in a type it cannot map.
+    #[test]
+    fn host_buffer_refuses_unmappable_fallback() {
+        let types = [MEMORY_PROPERTY_DEVICE_LOCAL];
+        assert_eq!(
+            pick_memory_type(&types, 0b1, &[MEMORY_PROPERTY_HOST_VISIBLE], false),
+            None
+        );
+        let types = [MEMORY_PROPERTY_HOST_VISIBLE | MEMORY_PROPERTY_HOST_COHERENT];
+        assert_eq!(
+            pick_memory_type(&types, 0b1, &[MEMORY_PROPERTY_HOST_VISIBLE], false),
+            Some(0)
+        );
+    }
+
+    /// `VK_ERROR_*` are numbered from -1 in declaration order; an off-by-one in
+    /// this table mislabels real failures and sends the next reader after the
+    /// wrong subsystem.
+    #[test]
+    fn vk_result_codes_are_not_shifted() {
+        assert_eq!(vk_err(-1), RenderError::OutOfMemory);
+        assert_eq!(vk_err(-2), RenderError::OutOfMemory);
+        assert_eq!(vk_err(-4), RenderError::DeviceLost);
+        assert!(matches!(vk_err(-9), RenderError::BackendUnavailable(_)));
+        assert!(matches!(vk_err(-11), RenderError::Unsupported(_)));
     }
 
     #[test]

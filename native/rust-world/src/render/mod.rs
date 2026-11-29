@@ -20,6 +20,30 @@
 
 use crate::mesh::{Aabb, Frustum, MeshData, Plane};
 
+// --- failure attribution ---------------------------------------------------
+//
+// The FFI returns one coarse status code per call, so "status -3" was all the
+// Java side could ever report. Each backend call site tags itself here before
+// running; whoever turns the error into a message (see `ffi::record_error`) can
+// then name the exact stage that failed. This is a thread-local `&'static str`,
+// so tagging costs nothing at runtime.
+
+thread_local! {
+    static STAGE: std::cell::Cell<&'static str> = const { std::cell::Cell::new("idle") };
+}
+
+/// Record which renderer stage is about to run on this thread.
+#[inline]
+pub fn set_stage(stage: &'static str) {
+    STAGE.with(|cell| cell.set(stage));
+}
+
+/// The stage most recently entered on this thread.
+#[inline]
+pub fn stage() -> &'static str {
+    STAGE.with(|cell| cell.get())
+}
+
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum Backend {
     Vulkan,
@@ -296,9 +320,28 @@ pub enum RenderError {
     Api(&'static str),
 }
 
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::BackendUnavailable(why) => write!(f, "backend unavailable: {why}"),
+            RenderError::InvalidMesh => write!(f, "invalid mesh or argument"),
+            RenderError::DeviceLost => write!(f, "device lost"),
+            RenderError::OutOfMemory => write!(f, "out of memory"),
+            RenderError::Unsupported(what) => write!(f, "unsupported: {what}"),
+            RenderError::Api(what) => write!(f, "api error: {what}"),
+        }
+    }
+}
+
 pub trait Renderer {
     fn backend(&self) -> Backend;
     fn capabilities(&self) -> Capabilities;
+
+    /// One-line description of the driver's resource limits, when the backend can
+    /// report them. Used for diagnostics only; `None` means "nothing to say".
+    fn memory_report(&self) -> Option<String> {
+        None
+    }
 
     /// Start a frame targeting `extent` pixels (width, height).
     fn begin_frame(&mut self, extent: [u32; 2]) -> Result<(), RenderError>;

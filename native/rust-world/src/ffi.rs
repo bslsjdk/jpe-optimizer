@@ -21,6 +21,7 @@ use crate::render::plan::{plan_draws, SectionRecord};
 use crate::scheduler::{Completion, SchedulerCore};
 use crate::task::{ChunkJob, JobKind, Priority};
 use std::collections::HashMap;
+use std::ffi::c_char;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// ABI version of this Java-facing surface (independent of the C++ ABI v8).
@@ -518,16 +519,22 @@ fn renderer_lock() -> MutexGuard<'static, RendererRegistry> {
 
 /// Build a renderer for `backend`, or `None` when that backend cannot run here.
 fn make_renderer(backend: u32) -> Option<Box<dyn Renderer>> {
+    fn note<T>(name: &str, result: Result<T, RenderError>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) => {
+                record_error(format!("{name} backend could not start: {error}"));
+                None
+            }
+        }
+    }
     match backend {
-        RENDER_BACKEND_AUTO => crate::render::create_best_headless().ok(),
-        RENDER_BACKEND_VULKAN => crate::render::vulkan::VulkanRenderer::create_headless()
-            .ok()
+        RENDER_BACKEND_AUTO => note("auto", crate::render::create_best_headless()),
+        RENDER_BACKEND_VULKAN => note("vulkan", crate::render::vulkan::VulkanRenderer::create_headless())
             .map(|r| Box::new(r) as Box<dyn Renderer>),
-        RENDER_BACKEND_GL => crate::render::gl::GlRenderer::create_headless()
-            .ok()
+        RENDER_BACKEND_GL => note("gl", crate::render::gl::GlRenderer::create_headless())
             .map(|r| Box::new(r) as Box<dyn Renderer>),
-        RENDER_BACKEND_GLES => crate::render::gles::GlesRenderer::create_headless()
-            .ok()
+        RENDER_BACKEND_GLES => note("gles", crate::render::gles::GlesRenderer::create_headless())
             .map(|r| Box::new(r) as Box<dyn Renderer>),
         _ => None,
     }
@@ -585,6 +592,52 @@ fn with_renderer<R>(
         return Err(-7);
     }
     f(entry.renderer.as_mut()).map_err(render_error_code)
+}
+
+// --- diagnostics -----------------------------------------------------------
+//
+// A status code alone cannot say *why* a backend call failed, and the Java side
+// only ever saw "-3". Every failure now also records a human-readable reason in
+// this slot; `jpe_last_error` hands it to the caller so the exception that
+// reaches the log names the real cause. It is a single global because the FFI
+// surface is driven from one engine thread per renderer and only the most recent
+// failure is ever interesting.
+
+fn error_slot() -> &'static Mutex<Option<String>> {
+    static SLOT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn record_error(message: String) {
+    if let Ok(mut slot) = error_slot().lock() {
+        *slot = Some(message);
+    }
+}
+
+fn take_error() -> Option<String> {
+    error_slot().lock().ok().and_then(|mut slot| slot.take())
+}
+
+/// Copy the message of the last failure into `buf` (NUL-terminated) and return
+/// its length, or 0 when there is nothing pending. Consuming the slot means a
+/// stale message can never be mistaken for a new failure.
+#[no_mangle]
+pub extern "C" fn jpe_last_error(buf: *mut c_char, len: i32) -> i32 {
+    let Some(message) = take_error() else {
+        return 0;
+    };
+    if buf.is_null() || len <= 1 {
+        return 0;
+    }
+    let max = (len - 1) as usize;
+    let bytes = message.as_bytes();
+    let n = bytes.len().min(max);
+    // SAFETY: `buf` is non-null and the caller promised `len` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, n);
+        *buf.add(n) = 0;
+    }
+    n as i32
 }
 
 fn status<R>(result: Result<R, i32>) -> i32 {
@@ -649,6 +702,34 @@ pub extern "C" fn jpe_world_renderer_create_external(
 #[no_mangle]
 pub extern "C" fn jpe_world_renderer_available(backend: u32) -> i32 {
     if make_renderer(backend).is_some() { 1 } else { 0 }
+}
+
+/// Write a one-line description of the renderer's driver/resource limits into
+/// `buf` (NUL-terminated). Returns the byte length, 0 when the backend has
+/// nothing to report, or a negative status (-1 unknown handle, -2 null buffer).
+///
+/// This is diagnostics, not control flow: it is what turns "the renderer exists
+/// but every frame fails" into a fact about the driver in the log.
+#[no_mangle]
+pub extern "C" fn jpe_world_renderer_info(handle: u64, buf: *mut c_char, len: i32) -> i32 {
+    if buf.is_null() || len <= 1 {
+        return -2;
+    }
+    let reg = renderer_lock();
+    let Some(entry) = reg.entries.get(&handle) else {
+        return -1;
+    };
+    let Some(text) = entry.renderer.memory_report() else {
+        return 0;
+    };
+    let bytes = text.as_bytes();
+    let n = bytes.len().min((len - 1) as usize);
+    // SAFETY: `buf` is non-null and the caller promised `len` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, buf, n);
+        *buf.add(n) = 0;
+    }
+    n as i32
 }
 
 /// Destroy a renderer. 0 ok, -1 unknown handle, -7 wrong thread.
@@ -1171,10 +1252,14 @@ fn with_pipeline_renderer<R>(
     }
     let mut rreg = renderer_lock();
     let Some(renderer_entry) = rreg.entries.get_mut(&entry.renderer) else {
+        record_error("the pipeline's renderer no longer exists".to_string());
         return Err(-3);
     };
     let renderer = renderer_entry.renderer.as_mut();
-    f(&mut entry.world, renderer).map_err(render_error_code)
+    f(&mut entry.world, renderer).map_err(|error| {
+        record_error(format!("{error} (stage {})", crate::render::stage()));
+        render_error_code(error)
+    })
 }
 
 fn pipeline_config(cfg: &JpePipelineConfig) -> PipelineConfig {

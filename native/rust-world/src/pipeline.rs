@@ -25,7 +25,7 @@ use crate::mesh::{
 };
 use crate::render::plan::{plan_draws, PlanStats};
 use crate::render::registry::{record_key, SectionRegistry};
-use crate::render::{MeshHandle, RenderError, Renderer};
+use crate::render::{set_stage, MeshHandle, RenderError, Renderer};
 use crate::scheduler::{parallel_map, Completion, SchedulerCore};
 use crate::task::{ChunkJob, JobKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -509,6 +509,7 @@ impl<S: BlockSource> WorldPipeline<S> {
                 }
                 continue;
             }
+            set_stage("create_mesh");
             let handle = renderer.create_mesh(&mesh)?;
             let published = self
                 .registry
@@ -720,15 +721,21 @@ impl<S: BlockSource> WorldPipeline<S> {
             let _ = self.scheduler.mark_uploaded(job.pos);
         }
 
-        // Phase 4: cull and submit.
+        // Phase 4: cull and submit. Each call tags the stage so a failure names
+        // the exact backend entry point instead of only its status code.
         let draw_start = Instant::now();
+        set_stage("set_view_proj");
         renderer.set_view_proj(view_proj)?;
+        set_stage("begin_frame");
         renderer.begin_frame(self.config.extent)?;
         let (batches, plan) = plan_draws(self.registry.records(), &view_proj, eye);
         for batch in &batches {
+            set_stage("draw");
             renderer.draw(*batch)?;
         }
+        set_stage("end_frame");
         renderer.end_frame()?;
+        set_stage("frame_done");
         let draw_ns = draw_start.elapsed().as_nanos() as u64;
 
         outcome.plan = plan;

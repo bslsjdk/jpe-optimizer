@@ -166,10 +166,12 @@ public final class RustWorldBridge implements AutoCloseable {
                         ? world.rendererCreateExternal(options.backend(), options.width(), options.height())
                         : world.rendererCreate(options.backend());
                 if (renderer == 0) {
+                    String why = world.lastError();
                     throw new IllegalStateException((shareCurrentContext
                             ? "no native render backend can share the current GL context (requested "
                             : "no native render backend available (requested ")
-                            + backendName(options.backend()) + ")");
+                            + backendName(options.backend()) + ")"
+                            + (why == null ? "" : ": " + why));
                 }
                 long pipeline = world.pipelineCreate(renderer, options.worldEpoch(),
                         options.queueCapacity(), new JpeWorldNative.PipelineConfig(
@@ -243,6 +245,20 @@ public final class RustWorldBridge implements AutoCloseable {
             world.close();
             throw failure;
         }
+    }
+
+    /**
+     * Driver/resource description of the renderer this bridge drives, e.g.
+     * {@code "Adreno (TM) 735 types=[0x7,0x3,0x1] heaps=3 totalMiB=7300"}.
+     *
+     * <p>Allocation failures are the one Vulkan class that cannot be read off the
+     * call site: the flags the code asks for are not always the flags a mobile
+     * driver publishes. This is what makes such a failure diagnosable from a log.
+     *
+     * @return the description, or {@code null} when the backend reports none
+     */
+    public String rendererInfo() {
+        return call(() -> world.rendererInfo(rendererHandle));
     }
 
     public static String backendName(int code) {

@@ -136,6 +136,8 @@ public final class JpeWorldNative implements AutoCloseable {
     private final MethodHandle hRendererCreate;
     private final MethodHandle hRendererCreateExternal;
     private final MethodHandle hRendererAvailable;
+    private final MethodHandle hRendererInfo;
+    private final MethodHandle hLastError;
     private final MethodHandle hRendererDestroy;
     private final MethodHandle hRendererCaps;
     private final MethodHandle hRendererSetCamera;
@@ -208,6 +210,10 @@ public final class JpeWorldNative implements AutoCloseable {
                 FunctionDescriptor.of(i64, i32, i32, i32));
         this.hRendererAvailable = down(linker, lookup, "jpe_world_renderer_available",
                 FunctionDescriptor.of(i32, i32));
+        this.hRendererInfo = down(linker, lookup, "jpe_world_renderer_info",
+                FunctionDescriptor.of(i32, i64, ptr, i32));
+        this.hLastError = down(linker, lookup, "jpe_last_error",
+                FunctionDescriptor.of(i32, ptr, i32));
         this.hRendererDestroy = down(linker, lookup, "jpe_world_renderer_destroy",
                 FunctionDescriptor.of(i32, i64));
         this.hRendererCaps = down(linker, lookup, "jpe_world_renderer_capabilities",
@@ -807,6 +813,36 @@ public final class JpeWorldNative implements AutoCloseable {
     }
 
     /**
+     * The reason behind the most recent native failure, or {@code null}.
+     *
+     * <p>A status code cannot say why a call failed, so every failing entry point
+     * records a message (which backend stage, which driver limit) that this reads
+     * and clears. Call it from the failure path: the message is consumed.
+     */
+    public String lastError() {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment buf = a.allocate(512);
+            int n = invokeInt(hLastError, buf, 512);
+            if (n <= 0) {
+                return null;
+            }
+            return buf.getString(0);
+        }
+    }
+
+    /** One-line driver/resource description, or {@code null} when unavailable. */
+    public String rendererInfo(long handle) {
+        try (Arena a = Arena.ofConfined()) {
+            MemorySegment buf = a.allocate(512);
+            int n = invokeInt(hRendererInfo, handle, buf, 512);
+            if (n <= 0) {
+                return null;
+            }
+            return buf.getString(0);
+        }
+    }
+
+    /**
      * Run one frame: pump terrain/mesh/remesh jobs within the budgets, upload and
      * publish geometry, cull the resident sections against {@code viewProj} and
      * draw the survivors through the pipeline's renderer.
@@ -819,7 +855,9 @@ public final class JpeWorldNative implements AutoCloseable {
             MemorySegment out = a.allocate(88);
             int status = invokeInt(hPipelineFrame, handle, floats(a, viewProj), floats3(a, eye), out);
             if (status != RENDER_OK) {
-                throw new IllegalStateException("pipelineFrame failed: status " + status);
+                String why = lastError();
+                throw new IllegalStateException("pipelineFrame failed: status " + status
+                        + (why == null ? "" : " (" + why + ")"));
             }
             return new FrameStats(
                     out.get(ValueLayout.JAVA_LONG, 0),

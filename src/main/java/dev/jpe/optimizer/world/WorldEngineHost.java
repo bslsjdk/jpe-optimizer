@@ -209,6 +209,10 @@ public final class WorldEngineHost {
 
         NeoForge.EVENT_BUS.addListener(ClientTickEvent.Post.class, host::onClientTick);
         NeoForge.EVENT_BUS.addListener(RenderFrameEvent.Post.class, event -> host.onRenderFrame());
+        String driver = host.bridge.rendererInfo();
+        if (driver != null) {
+            LOGGER.info("Rust world host driver: {}", driver);
+        }
         LOGGER.info("Rust world host attached: backend={} target={}x{} radiusPolicy={} cap={} dirtyBudget={}",
                 host.bridge.backend().name(), host.config.targetWidth(),
                 host.config.targetHeight(), host.config.streamRadius() <= 0
