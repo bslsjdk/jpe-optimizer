@@ -83,6 +83,35 @@ jobs:
           cargo build --release --target ${{ matrix.target }} \
             --manifest-path native/rust-runtime/Cargo.toml
 
+      # A shared object whose C++ symbols are still undefined is one bionic will
+      # refuse to open. Nothing above catches that: the ELF is aarch64, it needs
+      # bionic, it exports every jpe_ entry point, and it does not mention
+      # libc++_shared. The failure only appears on a device, as "Cannot open
+      # library" from java.lang.foreign, which is a round trip per attempt.
+      - name: Verify no C++ symbol is left unresolved
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          failed=0
+          for lib in \
+            "native/rust-world/target/${{ matrix.target }}/release/libjpe_world.so" \
+            "native/rust-runtime/target/${{ matrix.target }}/release/libjpe_runtime.so"; do
+            echo "== $lib"
+            unresolved=$("$TOOLCHAIN/llvm-readelf" -sW "$lib" \
+              | awk '$7 == "UND" && ($8 ~ /^_Z/ || $8 ~ /^__gxx/) { print $8 }' \
+              | sort -u)
+            if [ -n "$unresolved" ]; then
+              echo "ERROR: $lib leaves these C++ symbols undefined; bionic will fail to load it:" >&2
+              echo "$unresolved" >&2
+              failed=1
+            else
+              echo "OK: no unresolved C++ symbols"
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+
       - name: Stage payload
         shell: bash
         run: |
@@ -141,12 +170,16 @@ jobs:
           # runs. Linking the static libc++ removes the dependency entirely and
           # keeps the payload to two self-contained .so files.
           CXXSTDLIB: c++_static
-          # Belt and braces, and scoped to the Android target only: the cc
-          # crate's stdlib override covers the C++ objects it compiles, while
-          # this makes the clang driver link the static libc++ for the cdylib
-          # itself. Scoping it per target keeps the host build scripts (which
-          # are glibc binaries) out of it.
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-static-libstdc++
+          # rustc links the cdylib through the NDK clang driver, and that driver
+          # adds no C++ runtime to a plain -shared link. The C++ objects that cc
+          # compiles therefore keep their libc++ symbols undefined: on the phone
+          # bionic's dlopen cannot resolve them and reports "Cannot open
+          # library", while every check on this runner passes.
+          # -static-libstdc++ was tried first and clang ignores it for libc++
+          # without a word, so the static runtime is named explicitly here, and
+          # only for this target so the glibc host build stays untouched.
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: >-
+            -C link-arg=-lc++_static -C link-arg=-lc++abi
         run: |
           set -euo pipefail
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
