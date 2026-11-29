@@ -730,7 +730,7 @@ macro_rules! vk_fns {
                 unsafe {
                     Ok(Self {
                         $($name: {
-                            let p = dlsym(lib, concat!(stringify!($name), "\0").as_ptr() as *const c_char);
+                            let p = resolve_symbol(lib, concat!(stringify!($name), "\0").as_ptr() as *const c_char);
                             if p.is_null() {
                                 return Err(RenderError::BackendUnavailable(
                                     concat!("vulkan: missing symbol ", stringify!($name))));
@@ -826,6 +826,28 @@ extern "C" {
 #[cfg(windows)]
 extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+}
+
+/// Resolves one entry point from an already-open loader handle.
+///
+/// <p>The symbol table lookup is the single place where the POSIX and Windows
+/// loaders differ, so the macro above calls this instead of naming `dlsym`
+/// directly: `dlsym` does not exist in the MSVC runtime, and referring to it
+/// from the macro expansion made the Windows cdylib fail to compile even
+/// though the loader path there never uses it.
+#[cfg(not(windows))]
+unsafe fn resolve_symbol(lib: *mut c_void, name: *const c_char) -> *mut c_void {
+    // SAFETY: `lib` is a live handle from `open_vulkan`, `name` is a static
+    // NUL-terminated string produced by `concat!` in the caller.
+    unsafe { dlsym(lib, name) }
+}
+
+#[cfg(windows)]
+unsafe fn resolve_symbol(lib: *mut c_void, name: *const c_char) -> *mut c_void {
+    // SAFETY: `lib` is a live module handle from `LoadLibraryA`, `name` is a
+    // static NUL-terminated string produced by `concat!` in the caller.
+    unsafe { GetProcAddress(lib, name) }
 }
 
 #[cfg(not(windows))]

@@ -350,7 +350,7 @@ jobs:
           unzip -l staged/jpe-optimizer.jar | grep -E "META-INF/natives|neoforge.mods.toml" || true
 
       - name: Start the server and stop it once a world exists
-        timeout-minutes: 30
+        timeout-minutes: 20
         run: |
           set -o pipefail
           # ModDevGradle uses `run/` as the game directory. It may already exist as
@@ -369,13 +369,28 @@ jobs:
             echo "spawn-protection=0"
           } > run/server.properties
           cat run/server.properties
-          # Ask the server to stop as soon as it has prepared a world. Without
-          # this the job waits for a human to type /stop.
-          ( for i in $(seq 1 60); do
-              sleep 10
+          # The watcher stops the server by PID, not by command-line pattern.
+          # ModDevGradle launches the JVM with an @argfile, so its cmdline never
+          # contains "net.minecraft.server"; a pattern kill silently matches
+          # nothing and the step sits until its timeout even though the world was
+          # already created. /proc/<pid>/cwd is the run directory, which is
+          # unique to this server, so that is the reliable handle.
+          ( for i in $(seq 1 120); do
+              sleep 5
               if grep -qE "Done \(|Preparing spawn area" server.log 2>/dev/null; then
                 sleep 20
-                pkill -f "net.minecraft.server" || true
+                stopped=0
+                for p in $(pgrep -x java || true); do
+                  if [ "$(readlink /proc/$p/cwd 2>/dev/null)" = "$PWD/run" ]; then
+                    echo "stopping server pid $p"
+                    kill -TERM "$p" || true
+                    stopped=1
+                  fi
+                done
+                if [ "$stopped" -eq 0 ]; then
+                  echo "no server pid matched the run directory; falling back"
+                  pkill -f runPackagedServer || true
+                fi
                 break
               fi
             done ) &

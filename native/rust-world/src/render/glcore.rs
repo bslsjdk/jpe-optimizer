@@ -20,7 +20,7 @@
 #![allow(non_snake_case)]
 
 use super::egl::{
-    dlopen_first, load_egl_get_proc, EglContext, PfnGetProcAddress, EGL_OPENGL_API,
+    dlopen_first, dlsym, load_egl_get_proc, EglContext, PfnGetProcAddress, EGL_OPENGL_API,
     EGL_OPENGL_ES_API,
 };
 use super::{
@@ -31,9 +31,6 @@ use crate::mesh::{MeshData, Vertex};
 use std::ffi::{c_char, c_void, CStr};
 use std::mem::transmute;
 
-extern "C" {
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-}
 
 // --- GL tokens ------------------------------------------------------------
 const GL_RENDERER: u32 = 0x1F01;

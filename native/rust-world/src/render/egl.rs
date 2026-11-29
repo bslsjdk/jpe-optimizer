@@ -14,10 +14,44 @@ use super::RenderError;
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::null_mut;
 
+#[cfg(not(windows))]
 extern "C" {
-    fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
-    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    pub(crate) fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+    pub(crate) fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
+}
+
+// Windows has no POSIX loader. These three wrappers give the rest of the module
+// the same names so no call site needs a platform branch: MSVC has neither
+// `dlopen` nor a `c.lib` to link against, so referring to them directly is a
+// hard error there.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) unsafe fn dlopen(filename: *const c_char, _flag: c_int) -> *mut c_void {
+    // SAFETY: forwarded to the Win32 loader with a static NUL-terminated name.
+    unsafe { LoadLibraryA(filename) }
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+pub(crate) unsafe fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void {
+    // SAFETY: forwarded to the Win32 loader with a live module handle.
+    unsafe { GetProcAddress(handle, symbol) }
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+unsafe fn dlclose(handle: *mut c_void) -> c_int {
+    // SAFETY: `handle` came from `LoadLibraryA`; a failed free is reported as
+    // a non-zero code, which no caller distinguishes.
+    unsafe { if FreeLibrary(handle) == 0 { -1 } else { 0 } }
+}
+
+#[cfg(windows)]
+extern "system" {
+    fn LoadLibraryA(name: *const c_char) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
+    fn FreeLibrary(module: *mut c_void) -> i32;
 }
 const RTLD_NOW: c_int = 2;
 
