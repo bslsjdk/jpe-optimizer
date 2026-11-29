@@ -1122,6 +1122,7 @@ impl VulkanRenderer {
         // the handles produced are owned by the renderer that stores `lib`.
         unsafe {
             let fns = VkFns::load(lib)?;
+            eprintln!("jpe-vk-stage: fns");
 
             // Instance.
             let app_name = c"jpe-world-engine";
@@ -1146,6 +1147,7 @@ impl VulkanRenderer {
             };
             let mut instance: Instance = null_mut();
             check((fns.vkCreateInstance)(&instance_info, null(), &mut instance))?;
+            eprintln!("jpe-vk-stage: instance");
 
             // Physical device with a graphics queue.
             let mut count = 0u32;
@@ -1160,6 +1162,7 @@ impl VulkanRenderer {
             }
             let physical_device = devices[0];
             let props = read_device_props(&fns, physical_device);
+            eprintln!("jpe-vk-stage: physical-device");
 
             let mut qf_count = 0u32;
             (fns.vkGetPhysicalDeviceQueueFamilyProperties)(physical_device, &mut qf_count, null_mut());
@@ -1204,6 +1207,7 @@ impl VulkanRenderer {
             };
             let mut device: Device = null_mut();
             check((fns.vkCreateDevice)(physical_device, &dci, null(), &mut device))?;
+            eprintln!("jpe-vk-stage: device");
             let mut queue: Queue = null_mut();
             (fns.vkGetDeviceQueue)(device, queue_family, 0, &mut queue);
 
@@ -1228,6 +1232,7 @@ impl VulkanRenderer {
             };
             let mut command_buffer: CommandBuffer = null_mut();
             check((fns.vkAllocateCommandBuffers)(device, &cbai, &mut command_buffer))?;
+            eprintln!("jpe-vk-stage: command-buffer");
 
             // Sampler for the block atlas: nearest-neighbour, like the GL path.
             let sampler_ci = SamplerCreateInfo {
@@ -1252,6 +1257,7 @@ impl VulkanRenderer {
             };
             let mut sampler = 0u64;
             check((fns.vkCreateSampler)(device, &sampler_ci, null(), &mut sampler))?;
+            eprintln!("jpe-vk-stage: sampler");
 
             // One combined image sampler at set 0 / binding 0, read by the
             // fragment stage only.
@@ -1280,6 +1286,7 @@ impl VulkanRenderer {
             // Depth format first: the render pass, the depth image and its view
             // must all use the same one, and the driver decides which exist.
             let depth_format = choose_depth_format(&fns, physical_device)?;
+            eprintln!("jpe-vk-stage: depth-format={:#x}", depth_format);
 
             // Render pass: colour plus a depth attachment.
             let attachments = [
@@ -1345,6 +1352,7 @@ impl VulkanRenderer {
             };
             let mut render_pass = 0u64;
             check((fns.vkCreateRenderPass)(device, &rpci, null(), &mut render_pass))?;
+            eprintln!("jpe-vk-stage: render-pass");
 
             // Pipeline layout: the atlas descriptor set plus a 64-byte
             // view-projection push constant used by both shader stages.
@@ -1365,10 +1373,12 @@ impl VulkanRenderer {
             };
             let mut pipeline_layout = 0u64;
             check((fns.vkCreatePipelineLayout)(device, &plci, null(), &mut pipeline_layout))?;
+            eprintln!("jpe-vk-stage: pipeline-layout");
 
             let mut pipeline = 0u64;
             let mut modules = [0u64; 2];
             VulkanRenderer::create_pipeline(&fns, device, render_pass, pipeline_layout, &mut pipeline, &mut modules)?;
+            eprintln!("jpe-vk-stage: pipeline");
 
             let mut renderer = VulkanRenderer {
                 _lib: lib,
@@ -1409,8 +1419,11 @@ impl VulkanRenderer {
                 last_frame: None,
             };
             renderer.create_atlas()?;
+            eprintln!("jpe-vk-stage: atlas");
             renderer.create_descriptor_set()?;
+            eprintln!("jpe-vk-stage: descriptor-set");
             renderer.create_shared_indices()?;
+            eprintln!("jpe-vk-stage: shared-indices");
             Ok(renderer)
         }
     }
@@ -1447,6 +1460,7 @@ impl VulkanRenderer {
     /// image, with the layout transitions the API requires.
     fn create_atlas(&mut self) -> Result<(), RenderError> {
         let pixels = super::glcore::atlas_pixels();
+        eprintln!("jpe-vk-atlas: pixels");
         let size = super::glcore::ATLAS_SIZE;
         let fns = &self.fns;
         let device = self.device;
@@ -1483,6 +1497,7 @@ impl VulkanRenderer {
         };
         let mut image = 0u64;
         unsafe { check((fns.vkCreateImage)(device, &image_ci, null(), &mut image))? };
+        eprintln!("jpe-vk-atlas: image");
 
         let created = unsafe {
             self.create_image_memory(image, &[MEMORY_PROPERTY_DEVICE_LOCAL])
@@ -1784,6 +1799,7 @@ impl VulkanRenderer {
         unsafe {
             check((fns.vkCreateShaderModule)(device, &vert_ci, null(), &mut out_modules[0]))?;
             check((fns.vkCreateShaderModule)(device, &frag_ci, null(), &mut out_modules[1]))?;
+            eprintln!("jpe-vk-pipeline: shader-modules");
         }
         let stages = [
             PipelineShaderStageCreateInfo {
@@ -1943,6 +1959,7 @@ impl VulkanRenderer {
             base_pipeline_index: -1,
         };
         unsafe {
+            eprintln!("jpe-vk-pipeline: create-graphics-pipelines");
             let result = check((fns.vkCreateGraphicsPipelines)(device, 0, 1, &gpci, null(), out_pipeline));
             // Shader modules are only needed to build the pipeline.
             (fns.vkDestroyShaderModule)(device, out_modules[0], null());
