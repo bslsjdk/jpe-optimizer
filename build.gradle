@@ -37,21 +37,16 @@ neoForge {
         packagedServer {
             server()
             programArgument '--nogui'
-            // No mods block here on purpose: with -PjpeLoadPackagedJar the project
-            // declares no mod sources, so FML discovers only the jar in run/mods,
-            // which is exactly what a production install loads.
+            // LoadedMods empty stops the plugin injecting fml.modFolders/MOD_CLASSES,
+            // so FML falls back to the mods folder, which contains only the packaged
+            // jar. This run exercises exactly what a player installs.
+            loadedMods = []
             systemProperty 'jpe.nativeStrict', 'true'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
         configureEach { logLevel = org.slf4j.event.Level.INFO }
     }
-    // Declare the development mod sources only for development runs. When the
-    // packaged-jar property is set, FML must find nothing but the jar in run/mods:
-    // declaring the class directories here makes FML see two copies of the mod and
-    // pick the classes one, which carries no META-INF/natives.
-    if (!project.hasProperty('jpeLoadPackagedJar')) {
-        mods { "${mod_id}" { sourceSet(sourceSets.main) } }
-    }
+    mods { "${mod_id}" { sourceSet(sourceSets.main) } }
 }
 repositories { mavenCentral() }
 
