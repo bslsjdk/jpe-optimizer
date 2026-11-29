@@ -38,6 +38,27 @@ pub fn set_stage(stage: &'static str) {
     STAGE.with(|cell| cell.set(stage));
 }
 
+thread_local! {
+    static VK_FAILURE: std::cell::Cell<Option<(&'static str, i32)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Remember which Vulkan entry point returned which `VkResult`.
+///
+/// `RenderError` can only carry `&'static str`, so the name and code are kept
+/// here and folded into the message the FFI layer reports. One slot is enough:
+/// a failure aborts the call that recorded it.
+#[inline]
+pub fn note_vk_failure(what: &'static str, code: i32) {
+    VK_FAILURE.with(|cell| cell.set(Some((what, code))));
+}
+
+/// Take the pending Vulkan failure detail, if any.
+#[inline]
+pub fn take_vk_failure() -> Option<(&'static str, i32)> {
+    VK_FAILURE.with(|cell| cell.take())
+}
+
 /// The stage most recently entered on this thread.
 #[inline]
 pub fn stage() -> &'static str {

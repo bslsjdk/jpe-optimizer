@@ -976,15 +976,11 @@ fn check_named(code: i32, what: &'static str) -> Result<(), RenderError> {
     if code == VK_SUCCESS {
         return Ok(());
     }
-    match vk_err(code) {
-        RenderError::BackendUnavailable(m) => Err(RenderError::BackendUnavailable(format!(
-            "{m} at {what} ({code})"
-        ))),
-        RenderError::Unsupported(m) => Err(RenderError::Unsupported(format!(
-            "{m} at {what} ({code})"
-        ))),
-        other => Err(other),
-    }
+    // RenderError only carries `&'static str`, so the entry-point name is
+    // parked where the FFI layer already collects failure text; the static
+    // message stays short and the detail reaches the log in one piece.
+    crate::render::note_vk_failure(what, code);
+    Err(vk_err(code))
 }
 
 /// Parsed physical-device properties read from the raw driver struct.
@@ -2425,7 +2421,8 @@ impl VulkanRenderer {
             let submit_result = (fns.vkQueueSubmit)(self.queue, 1, &submit, fence);
             if submit_result != VK_SUCCESS {
                 (fns.vkDestroyFence)(device, fence, null());
-                return check_named(submit_result, "vkQueueSubmit");
+                check_named(submit_result, "vkQueueSubmit")?;
+                return Err(RenderError::Api("vulkan: submit reported failure"));
             }
             let wait_result = (fns.vkWaitForFences)(device, 1, &fence, 1, u64::MAX);
             (fns.vkDestroyFence)(device, fence, null());
@@ -2526,7 +2523,8 @@ impl VulkanRenderer {
             let submit_result = (fns.vkQueueSubmit)(queue, 1, &submit, fence);
             if submit_result != VK_SUCCESS {
                 (fns.vkDestroyFence)(device, fence, null());
-                return check_named(submit_result, "vkQueueSubmit");
+                check_named(submit_result, "vkQueueSubmit")?;
+                return Err(RenderError::Api("vulkan: submit reported failure"));
             }
             let wait_result = (fns.vkWaitForFences)(device, 1, &fence, 1, u64::MAX);
             (fns.vkDestroyFence)(device, fence, null());
