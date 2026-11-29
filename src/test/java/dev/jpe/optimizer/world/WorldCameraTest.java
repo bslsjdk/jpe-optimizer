@@ -98,6 +98,61 @@ class WorldCameraTest {
                 WorldCamera.perspectiveViewProj(0, 0, 0, 0, 0, 200.0f, ASPECT, 1.0f, 10.0f)));
     }
 
+    @Test
+    void looksStraightUpAndDownWithoutADegenerateBasis() {
+        // The phone log died on exactly this: looking at the sky or the ground puts
+        // cross(forward, worldUp) at zero length. Minecraft allows |pitch| <= 90, so
+        // every one of those angles has to produce a usable matrix.
+        for (float pitch = -90.0f; pitch <= 90.0f; pitch += 15.0f) {
+            for (float yaw = -180.0f; yaw <= 180.0f; yaw += 45.0f) {
+                float[] m = WorldCamera.perspectiveViewProj(
+                        0, 0, 0, yaw, pitch, FOV, ASPECT, NEAR, FAR);
+                assertOrthonormalBasis(m, "yaw=" + yaw + " pitch=" + pitch);
+            }
+        }
+        assertOrthonormalBasis(
+                WorldCamera.perspectiveViewProj(0, 0, 0, 0.0f, 90.0f, FOV, ASPECT, NEAR, FAR),
+                "pitch=90");
+        assertOrthonormalBasis(
+                WorldCamera.perspectiveViewProj(0, 0, 0, 0.0f, -90.0f, FOV, ASPECT, NEAR, FAR),
+                "pitch=-90");
+    }
+
+    @Test
+    void levelViewStillPutsUpAboveAndRightToTheSide() {
+        // perspectiveViewProj returns proj*view, so check screen placement rather
+        // than raw matrix entries: +Y must be up, +X must be to the right when
+        // looking along +Z with no rotation.
+        float[] m = WorldCamera.perspectiveViewProj(0, 0, 0, 0.0f, 0.0f, FOV, ASPECT, NEAR, FAR);
+        assertTrue(ndc(m, 0.0f, 5.0f, 10.0f)[1] > 0.0f, "+Y should project above centre");
+        assertTrue(ndc(m, 0.0f, -5.0f, 10.0f)[1] < 0.0f, "-Y should project below centre");
+        assertTrue(ndc(m, 5.0f, 0.0f, 10.0f)[0] < 0.0f, "+X should project left of centre");
+    }
+
+    /** Rows 0..2 of the rotation part must be orthonormal for a valid camera. */
+    private static void assertOrthonormalBasis(float[] m, String where) {
+        float[] row0 = {m[0], m[4], m[8]};
+        float[] row1 = {m[1], m[5], m[9]};
+        float[] row2 = {m[2], m[6], m[10]};
+        assertEquals(1.0f, length(row0), 1e-4f, "row0 not unit at " + where);
+        assertEquals(1.0f, length(row1), 1e-4f, "row1 not unit at " + where);
+        assertEquals(1.0f, length(row2), 1e-4f, "row2 not unit at " + where);
+        assertEquals(0.0f, dot3(row0, row1), 1e-4f, "row0.row1 at " + where);
+        assertEquals(0.0f, dot3(row0, row2), 1e-4f, "row0.row2 at " + where);
+        assertEquals(0.0f, dot3(row1, row2), 1e-4f, "row1.row2 at " + where);
+        for (float v : m) {
+            assertTrue(Float.isFinite(v), "non-finite matrix entry at " + where);
+        }
+    }
+
+    private static float length(float[] v) {
+        return (float) Math.sqrt(dot3(v, v));
+    }
+
+    private static float dot3(float[] a, float[] b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
     private static boolean throwsIllegalArgument(Runnable r) {
         try {
             r.run();

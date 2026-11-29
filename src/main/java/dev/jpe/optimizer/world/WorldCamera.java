@@ -64,7 +64,13 @@ public final class WorldCamera {
 
         // target = eye + forward; replicate Rust ortho_look_at's basis exactly.
         float[] forward = normalize(new float[]{fx, fy, fz});
-        float[] side = normalize(cross(forward, new float[]{0.0f, 1.0f, 0.0f}));
+        // cross(forward, worldUp) has length |cos(pitch)|, so looking straight up or
+        // down collapses it to zero and the whole basis becomes undefined. The
+        // horizontal part of the side vector does not depend on pitch at all, so
+        // build it from yaw alone and it stays valid at every pitch Minecraft
+        // allows (|pitch| <= 90). Up then follows from side x forward, which is
+        // continuous through the poles: at pitch 0 it is (0,1,0) again.
+        float[] side = {-(float) Math.cos(yaw), 0.0f, -(float) Math.sin(yaw)};
         float[] up = cross(side, forward);
 
         float[] eye = {(float) eyeX, (float) eyeY, (float) eyeZ};
