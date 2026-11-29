@@ -90,6 +90,14 @@ const FORMAT_D16_UNORM: u32 = 124;
 /// Using 0x10 here reads the storage-texel-buffer bit instead, which no depth
 /// format ever has, so every candidate looked unsupported.
 const FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x0000_0200;
+/// `VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT` etc., pinned by a unit test so the
+/// hand-written table cannot drift again.
+const FORMAT_FEATURE_SAMPLED_IMAGE: u32 = 0x0000_0001;
+const FORMAT_FEATURE_STORAGE_IMAGE: u32 = 0x0000_0002;
+const FORMAT_FEATURE_STORAGE_TEXEL_BUFFER: u32 = 0x0000_0010;
+const FORMAT_FEATURE_COLOR_ATTACHMENT: u32 = 0x0000_0080;
+/// `VK_MEMORY_PROPERTY_HOST_CACHED_BIT`.
+const MEMORY_PROPERTY_HOST_CACHED: u32 = 0x0000_0008;
 
 const IMAGE_TILING_OPTIMAL: u32 = 0;
 const IMAGE_TYPE_2D: u32 = 1;
@@ -158,11 +166,13 @@ const MEMORY_PROPERTY_HOST_VISIBLE: u32 = 0x0000_0002;
 const MEMORY_PROPERTY_HOST_COHERENT: u32 = 0x0000_0004;
 /// `VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT`.
 ///
-/// Mobile drivers publish depth/stencil attachments in a lazily-allocated type
-/// only. An allocator that insists on `DEVICE_LOCAL` therefore finds nothing for
-/// the depth image, even though the driver is perfectly willing to back it — the
-/// allocation just has to be made with this flag and a zero size.
-const MEMORY_PROPERTY_LAZILY_ALLOCATED: u32 = 0x0000_0008;
+/// The memory property bits run device-local=0x1, host-visible=0x2,
+/// host-coherent=0x4, host-cached=0x8, lazily-allocated=0x10, protected=0x20.
+/// Writing 0x8 here reads host-cached instead, so on a driver whose
+/// device-local heap is also host-cached (lavapipe, and Adreno's cached types)
+/// a normal allocation was mistaken for a lazily-allocated one and asked for
+/// zero bytes - which the driver answered with a crash, not an error.
+const MEMORY_PROPERTY_LAZILY_ALLOCATED: u32 = 0x0000_0010;
 
 /// Memory-type preference for anything the CPU has to write or read directly
 /// (vertex/index/staging/readback buffers). Coherent host-visible first, then
@@ -1758,9 +1768,18 @@ impl VulkanRenderer {
                 "vulkan: driver allows no memory type for this image",
             ));
         };
-        let lazy = self
-            .memory_type_flags(index)
-            .is_some_and(|flags| flags & MEMORY_PROPERTY_LAZILY_ALLOCATED != 0);
+        let wants_lazy = preferences.contains(&MEMORY_PROPERTY_LAZILY_ALLOCATED);
+        let lazy = wants_lazy
+            && self
+                .memory_type_flags(index)
+                .is_some_and(|flags| flags & MEMORY_PROPERTY_LAZILY_ALLOCATED != 0);
+        // A lazily-allocated allocation must ask for zero bytes; anything else
+        // must not, or the driver is entitled to treat it as invalid usage.
+        if !lazy && req.size == 0 {
+            return Err(RenderError::BackendUnavailable(
+                "vulkan: image reported a zero-sized allocation",
+            ));
+        }
         let ai = MemoryAllocateInfo {
             s_type: STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             p_next: null(),
@@ -2694,6 +2713,49 @@ mod tests {
             pick_memory_type(&desktop, 0b11, &[MEMORY_PROPERTY_DEVICE_LOCAL], true),
             Some(0)
         );
+    }
+
+    /// The Vulkan property/feature bits are hand-written constants, and two of
+    /// them have already been wrong here (0x10 for depth attachment, 0x8 for
+    /// lazily allocated). Pin the documented values so a typo fails a unit test
+    /// instead of turning into a driver crash or a phantom "unsupported".
+    #[test]
+    fn vulkan_bit_constants_match_the_spec() {
+        // VkFormatFeatureFlagBits.
+        assert_eq!(FORMAT_FEATURE_SAMPLED_IMAGE, 0x0000_0001);
+        assert_eq!(FORMAT_FEATURE_STORAGE_IMAGE, 0x0000_0002);
+        assert_eq!(FORMAT_FEATURE_STORAGE_TEXEL_BUFFER, 0x0000_0010);
+        assert_eq!(FORMAT_FEATURE_COLOR_ATTACHMENT, 0x0000_0080);
+        assert_eq!(FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT, 0x0000_0200);
+        assert_ne!(
+            FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT,
+            FORMAT_FEATURE_STORAGE_TEXEL_BUFFER,
+            "0x10 is the storage-texel-buffer bit; no depth format has it"
+        );
+
+        // VkMemoryPropertyFlagBits.
+        assert_eq!(MEMORY_PROPERTY_DEVICE_LOCAL, 0x0000_0001);
+        assert_eq!(MEMORY_PROPERTY_HOST_VISIBLE, 0x0000_0002);
+        assert_eq!(MEMORY_PROPERTY_HOST_COHERENT, 0x0000_0004);
+        assert_eq!(MEMORY_PROPERTY_HOST_CACHED, 0x0000_0008);
+        assert_eq!(MEMORY_PROPERTY_LAZILY_ALLOCATED, 0x0000_0010);
+        assert_ne!(
+            MEMORY_PROPERTY_LAZILY_ALLOCATED,
+            MEMORY_PROPERTY_HOST_CACHED,
+            "0x8 is host-cached; treating it as lazy asked drivers for zero bytes"
+        );
+    }
+
+    /// A cached device-local heap must not be mistaken for a lazily-allocated
+    /// one: that is exactly the shape that crashed lavapipe on the atlas upload.
+    #[test]
+    fn cached_device_local_is_not_lazy() {
+        let types = [MEMORY_PROPERTY_DEVICE_LOCAL | MEMORY_PROPERTY_HOST_CACHED];
+        let index = pick_memory_type(&types, 0b1, &[MEMORY_PROPERTY_DEVICE_LOCAL], true);
+        assert_eq!(index, Some(0));
+        let flags = types[index.unwrap() as usize];
+        assert_eq!(flags & MEMORY_PROPERTY_LAZILY_ALLOCATED, 0);
+        assert_eq!(flags & MEMORY_PROPERTY_HOST_CACHED, MEMORY_PROPERTY_HOST_CACHED);
     }
 
     /// Buffers the CPU maps must never silently land in a type it cannot map.
