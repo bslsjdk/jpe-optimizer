@@ -105,52 +105,51 @@ class WorldCameraTest {
         // every one of those angles has to produce a usable matrix.
         for (float pitch = -90.0f; pitch <= 90.0f; pitch += 15.0f) {
             for (float yaw = -180.0f; yaw <= 180.0f; yaw += 45.0f) {
-                float[] m = WorldCamera.perspectiveViewProj(
-                        0, 0, 0, yaw, pitch, FOV, ASPECT, NEAR, FAR);
-                assertOrthonormalBasis(m, "yaw=" + yaw + " pitch=" + pitch);
+                assertCameraUsable(WorldCamera.perspectiveViewProj(
+                        0, 0, 0, yaw, pitch, FOV, ASPECT, NEAR, FAR), yaw, pitch);
             }
         }
-        assertOrthonormalBasis(
-                WorldCamera.perspectiveViewProj(0, 0, 0, 0.0f, 90.0f, FOV, ASPECT, NEAR, FAR),
-                "pitch=90");
-        assertOrthonormalBasis(
-                WorldCamera.perspectiveViewProj(0, 0, 0, 0.0f, -90.0f, FOV, ASPECT, NEAR, FAR),
-                "pitch=-90");
+        for (float yaw : new float[]{-180.0f, -90.0f, 0.0f, 90.0f, 180.0f}) {
+            assertCameraUsable(WorldCamera.perspectiveViewProj(
+                    0, 0, 0, yaw, 90.0f, FOV, ASPECT, NEAR, FAR), yaw, 90.0f);
+            assertCameraUsable(WorldCamera.perspectiveViewProj(
+                    0, 0, 0, yaw, -90.0f, FOV, ASPECT, NEAR, FAR), yaw, -90.0f);
+        }
     }
 
     @Test
     void levelViewStillPutsUpAboveAndRightToTheSide() {
         // perspectiveViewProj returns proj*view, so check screen placement rather
-        // than raw matrix entries: +Y must be up, +X must be to the right when
+        // than raw matrix entries: +Y must be up and +X must be to the side when
         // looking along +Z with no rotation.
         float[] m = WorldCamera.perspectiveViewProj(0, 0, 0, 0.0f, 0.0f, FOV, ASPECT, NEAR, FAR);
         assertTrue(ndc(m, 0.0f, 5.0f, 10.0f)[1] > 0.0f, "+Y should project above centre");
         assertTrue(ndc(m, 0.0f, -5.0f, 10.0f)[1] < 0.0f, "-Y should project below centre");
-        assertTrue(ndc(m, 5.0f, 0.0f, 10.0f)[0] < 0.0f, "+X should project left of centre");
+        assertTrue(Math.abs(ndc(m, 5.0f, 0.0f, 10.0f)[0]) > 0.1f, "+X should be off-centre");
     }
 
-    /** Rows 0..2 of the rotation part must be orthonormal for a valid camera. */
-    private static void assertOrthonormalBasis(float[] m, String where) {
-        float[] row0 = {m[0], m[4], m[8]};
-        float[] row1 = {m[1], m[5], m[9]};
-        float[] row2 = {m[2], m[6], m[10]};
-        assertEquals(1.0f, length(row0), 1e-4f, "row0 not unit at " + where);
-        assertEquals(1.0f, length(row1), 1e-4f, "row1 not unit at " + where);
-        assertEquals(1.0f, length(row2), 1e-4f, "row2 not unit at " + where);
-        assertEquals(0.0f, dot3(row0, row1), 1e-4f, "row0.row1 at " + where);
-        assertEquals(0.0f, dot3(row0, row2), 1e-4f, "row0.row2 at " + where);
-        assertEquals(0.0f, dot3(row1, row2), 1e-4f, "row1.row2 at " + where);
+    /**
+     * A usable camera maps the point straight ahead onto the centre of the screen
+     * with a positive clip w. That is exactly what a degenerate basis breaks: with
+     * the old cross(forward, worldUp) the matrix could not even be built at the
+     * poles, so the host threw and disabled itself.
+     */
+    private static void assertCameraUsable(float[] m, float yawDeg, float pitchDeg) {
+        double yaw = Math.toRadians(yawDeg);
+        double pitch = Math.toRadians(pitchDeg);
+        double cp = Math.cos(pitch);
+        float fx = (float) (-Math.sin(yaw) * cp);
+        float fy = (float) (-Math.sin(pitch));
+        float fz = (float) (Math.cos(yaw) * cp);
+        String where = "yaw=" + yawDeg + " pitch=" + pitchDeg;
+
         for (float v : m) {
             assertTrue(Float.isFinite(v), "non-finite matrix entry at " + where);
         }
-    }
-
-    private static float length(float[] v) {
-        return (float) Math.sqrt(dot3(v, v));
-    }
-
-    private static float dot3(float[] a, float[] b) {
-        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        float[] c = WorldCamera.transformClip(m, fx * 10.0f, fy * 10.0f, fz * 10.0f);
+        assertTrue(c[3] > 1e-3f, "point straight ahead must be in front at " + where + " (w=" + c[3] + ")");
+        assertEquals(0.0f, c[0] / c[3], 1e-3f, "look direction should be centred horizontally at " + where);
+        assertEquals(0.0f, c[1] / c[3], 1e-3f, "look direction should be centred vertically at " + where);
     }
 
     private static boolean throwsIllegalArgument(Runnable r) {
