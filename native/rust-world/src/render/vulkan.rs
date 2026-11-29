@@ -83,7 +83,13 @@ const FORMAT_D24_UNORM_S8_UINT: u32 = 129;
 /// VK_FORMAT_D16_UNORM.
 const FORMAT_D16_UNORM: u32 = 124;
 /// `VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT`.
-const FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x0000_0010;
+///
+/// The Vulkan feature bits run sampled=0x1, storage image=0x2, storage atomic=0x4,
+/// uniform texel=0x8, storage texel=0x10, storage texel atomic=0x20, vertex=0x40,
+/// colour attachment=0x80, colour attachment blend=0x100, depth/stencil=0x200.
+/// Using 0x10 here reads the storage-texel-buffer bit instead, which no depth
+/// format ever has, so every candidate looked unsupported.
+const FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT: u32 = 0x0000_0200;
 
 const IMAGE_TILING_OPTIMAL: u32 = 0;
 const IMAGE_TYPE_2D: u32 = 1;
