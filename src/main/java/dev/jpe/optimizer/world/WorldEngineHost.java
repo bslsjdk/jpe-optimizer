@@ -84,7 +84,12 @@ public final class WorldEngineHost {
 
     private final RustWorldBridge bridge;
     private final Config config;
-    private final Minecraft minecraft;
+    /**
+     * Resolved lazily, never in the constructor. NeoForge constructs mods before
+     * {@code Minecraft.getInstance()} exists, so capturing it here yields null and
+     * the very first client tick dies with an NPE on {@code minecraft.level}.
+     */
+    private Minecraft minecraft;
 
     /**
      * One reader for the whole host. Sharing it keeps the {@code BlockState -> u16 id}
@@ -118,6 +123,15 @@ public final class WorldEngineHost {
         this.bridge = bridge;
         this.config = config;
         this.minecraft = minecraft;
+    }
+
+    /**
+     * The live client instance, resolved on first use.
+     *
+     * @return the client, or {@code null} if this code runs before the client exists
+     */
+    private static Minecraft client() {
+        return Minecraft.getInstance();
     }
 
     /**
@@ -235,8 +249,13 @@ public final class WorldEngineHost {
         if (failed) {
             return;
         }
-        ClientLevel level = minecraft.level;
-        Entity camera = minecraft.getCameraEntity();
+        Minecraft client = client();
+        if (client == null) {
+            return;
+        }
+        minecraft = client;
+        ClientLevel level = client.level;
+        Entity camera = client.getCameraEntity();
         if (level == null || camera == null) {
             return;
         }
@@ -272,7 +291,10 @@ public final class WorldEngineHost {
 
     /** Streaming radius for this tick: the live render distance, capped for memory. */
     private int currentRadius() {
-        int renderDistance = minecraft.options.renderDistance().get();
+        Minecraft client = client();
+        int renderDistance = client == null
+                ? config.radiusCap()
+                : client.options.renderDistance().get();
         return WorldHostMath.effectiveStreamRadius(config.streamRadius(), renderDistance, config.radiusCap());
     }
 
@@ -366,17 +388,22 @@ public final class WorldEngineHost {
         if (!ready || failed) {
             return;
         }
-        Entity camera = minecraft.getCameraEntity();
-        if (minecraft.level == null || camera == null) {
+        Minecraft client = client();
+        if (client == null) {
+            return;
+        }
+        minecraft = client;
+        Entity camera = client.getCameraEntity();
+        if (client.level == null || camera == null) {
             return;
         }
         // Sub-tick interpolation so motion looks smooth at render rate rather than snapping
         // to the 20 Hz tick, matching how vanilla positions the camera.
-        float partialTick = minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(true);
+        float partialTick = client.getDeltaTracker().getGameTimeDeltaPartialTick(true);
         Vec3 eyePos = camera.getEyePosition(partialTick);
         int radius = lastRadius > 0 ? lastRadius : currentRadius();
         float far = WorldHostMath.farPlane(radius, config.minFarBlocks());
-        float fov = WorldHostMath.clampFov(minecraft.options.fov().get());
+        float fov = WorldHostMath.clampFov(client.options.fov().get());
         try {
             float[] viewProj = WorldCamera.perspectiveViewProj(
                     eyePos.x, eyePos.y, eyePos.z,
