@@ -380,7 +380,7 @@ jobs:
               fi
             done ) &
           set +e
-          gradle --no-daemon runPackagedServer -PjpeLoadPackagedJar --stacktrace 2>&1 | tee server.log
+          gradle --no-daemon runPackagedServer --stacktrace 2>&1 | tee server.log
           echo "gradle exit: $?"
           set -e
 
