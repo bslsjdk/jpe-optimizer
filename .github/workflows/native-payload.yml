@@ -83,35 +83,6 @@ jobs:
           cargo build --release --target ${{ matrix.target }} \
             --manifest-path native/rust-runtime/Cargo.toml
 
-      # A shared object whose C++ symbols are still undefined is one bionic will
-      # refuse to open. Nothing above catches that: the ELF is aarch64, it needs
-      # bionic, it exports every jpe_ entry point, and it does not mention
-      # libc++_shared. The failure only appears on a device, as "Cannot open
-      # library" from java.lang.foreign, which is a round trip per attempt.
-      - name: Verify no C++ symbol is left unresolved
-        run: |
-          set -euo pipefail
-          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          failed=0
-          for lib in \
-            "native/rust-world/target/${{ matrix.target }}/release/libjpe_world.so" \
-            "native/rust-runtime/target/${{ matrix.target }}/release/libjpe_runtime.so"; do
-            echo "== $lib"
-            unresolved=$("$TOOLCHAIN/llvm-readelf" -sW "$lib" \
-              | awk '$7 == "UND" && ($8 ~ /^_Z/ || $8 ~ /^__gxx/) { print $8 }' \
-              | sort -u)
-            if [ -n "$unresolved" ]; then
-              echo "ERROR: $lib leaves these C++ symbols undefined; bionic will fail to load it:" >&2
-              echo "$unresolved" >&2
-              failed=1
-            else
-              echo "OK: no unresolved C++ symbols"
-            fi
-          done
-          if [ "$failed" -ne 0 ]; then
-            exit 1
-          fi
-
       - name: Stage payload
         shell: bash
         run: |
@@ -249,6 +220,35 @@ jobs:
               exit 1
             fi
           done
+
+      # A shared object whose C++ symbols are still undefined is one bionic will
+      # refuse to open. Nothing above catches that: the ELF is aarch64, it needs
+      # bionic, it exports every jpe_ entry point, and it does not mention
+      # libc++_shared. The failure only appears on a device, as "Cannot open
+      # library" from java.lang.foreign, which is a round trip per attempt.
+      - name: Verify no C++ symbol is left unresolved
+        run: |
+          set -euo pipefail
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          failed=0
+          for lib in \
+            "native/rust-world/target/${{ matrix.target }}/release/libjpe_world.so" \
+            "native/rust-runtime/target/${{ matrix.target }}/release/libjpe_runtime.so"; do
+            echo "== $lib"
+            unresolved=$("$TOOLCHAIN/llvm-readelf" -sW "$lib" \
+              | awk '$7 == "UND" && ($8 ~ /^_Z/ || $8 ~ /^__gxx/) { print $8 }' \
+              | sort -u)
+            if [ -n "$unresolved" ]; then
+              echo "ERROR: $lib leaves these C++ symbols undefined; bionic will fail to load it:" >&2
+              echo "$unresolved" >&2
+              failed=1
+            else
+              echo "OK: no unresolved C++ symbols"
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Stage payload
         run: |
