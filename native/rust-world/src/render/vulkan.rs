@@ -99,6 +99,9 @@ const FORMAT_FEATURE_COLOR_ATTACHMENT: u32 = 0x0000_0080;
 /// `VK_MEMORY_PROPERTY_HOST_CACHED_BIT`.
 const MEMORY_PROPERTY_HOST_CACHED: u32 = 0x0000_0008;
 
+/// `VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT`.
+const COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER: u32 = 0x0000_0002;
+
 const IMAGE_TILING_OPTIMAL: u32 = 0;
 const IMAGE_TYPE_2D: u32 = 1;
 const IMAGE_VIEW_TYPE_2D: u32 = 1;
@@ -831,6 +834,7 @@ vk_fns! {
     vkAllocateCommandBuffers: fn(Device, *const CommandBufferAllocateInfo, *mut CommandBuffer) -> i32;
     vkBeginCommandBuffer: fn(CommandBuffer, *const CommandBufferBeginInfo) -> i32;
     vkEndCommandBuffer: fn(CommandBuffer) -> i32;
+    vkResetCommandBuffer: fn(CommandBuffer, u32) -> i32;
     vkCmdBeginRenderPass: fn(CommandBuffer, *const RenderPassBeginInfo, u32) -> ();
     vkCmdEndRenderPass: fn(CommandBuffer) -> ();
     vkCmdBindPipeline: fn(CommandBuffer, u32, u64) -> ();
@@ -961,6 +965,25 @@ fn vk_err(code: i32) -> RenderError {
 
 fn check(code: i32) -> Result<(), RenderError> {
     if code == VK_SUCCESS { Ok(()) } else { Err(vk_err(code)) }
+}
+
+/// Same as [`check`], but names the entry point in the error.
+///
+/// `VK_ERROR_INITIALIZATION_FAILED` (-3) is reported by a dozen unrelated
+/// calls, so an unnamed -3 on a phone says nothing about where to look. Every
+/// call on the per-frame path goes through this.
+fn check_named(code: i32, what: &'static str) -> Result<(), RenderError> {
+    if code == VK_SUCCESS {
+        return Ok(());
+    }
+    let label = format!(" at {what} ({code})");
+    match vk_err(code) {
+        RenderError::BackendUnavailable(m) => {
+            Err(RenderError::BackendUnavailable(m + &label))
+        }
+        RenderError::Unsupported(m) => Err(RenderError::Unsupported(m + &label)),
+        other => other,
+    }
 }
 
 /// Parsed physical-device properties read from the raw driver struct.
@@ -1228,7 +1251,12 @@ impl VulkanRenderer {
             let cpci = CommandPoolCreateInfo {
                 s_type: STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
                 p_next: null(),
-                flags: 0,
+                // One command buffer serves the atlas upload, the readback copy
+                // and every frame, so it must be resettable on its own. Without
+                // this flag vkResetCommandBuffer is invalid usage, and the next
+                // vkBeginCommandBuffer on an already-recorded buffer is what
+                // Adreno answers with VK_ERROR_INITIALIZATION_FAILED.
+                flags: COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER,
                 queue_family_index: queue_family,
             };
             let mut command_pool: CommandPool = null_mut();
@@ -1603,7 +1631,8 @@ impl VulkanRenderer {
             image_extent: Extent3D { width: size as u32, height: size as u32, depth: 1 },
         };
         unsafe {
-            check((fns.vkBeginCommandBuffer)(self.command_buffer, &begin))?;
+            (fns.vkResetCommandBuffer)(self.command_buffer, 0);
+            check_named((fns.vkBeginCommandBuffer)(self.command_buffer, &begin), "vkBeginCommandBuffer")?;
             (fns.vkCmdPipelineBarrier)(
                 self.command_buffer,
                 STAGE_TOP_OF_PIPE,
@@ -1636,7 +1665,7 @@ impl VulkanRenderer {
                 1,
                 &to_read_only,
             );
-            check((fns.vkEndCommandBuffer)(self.command_buffer))?;
+            check_named((fns.vkEndCommandBuffer)(self.command_buffer), "vkEndCommandBuffer")?;
 
             let fence_ci = FenceCreateInfo {
                 s_type: STRUCTURE_TYPE_FENCE_CREATE_INFO,
@@ -1644,7 +1673,7 @@ impl VulkanRenderer {
                 flags: 0,
             };
             let mut fence = 0u64;
-            check((fns.vkCreateFence)(device, &fence_ci, null(), &mut fence))?;
+            check_named((fns.vkCreateFence)(device, &fence_ci, null(), &mut fence), "vkCreateFence")?;
             let submit = SubmitInfo {
                 s_type: STRUCTURE_TYPE_SUBMIT_INFO,
                 p_next: null(),
@@ -2287,7 +2316,8 @@ impl VulkanRenderer {
             p_inheritance_info: null(),
         };
         unsafe {
-            check((fns.vkBeginCommandBuffer)(self.command_buffer, &begin))?;
+            (fns.vkResetCommandBuffer)(self.command_buffer, 0);
+            check_named((fns.vkBeginCommandBuffer)(self.command_buffer, &begin), "vkBeginCommandBuffer")?;
         }
 
         // Two clear values: colour, then depth 1.0 (far). `VkClearValue` is a
@@ -2368,7 +2398,7 @@ impl VulkanRenderer {
                 }
             }
             (fns.vkCmdEndRenderPass)(self.command_buffer);
-            check((fns.vkEndCommandBuffer)(self.command_buffer))?;
+            check_named((fns.vkEndCommandBuffer)(self.command_buffer), "vkEndCommandBuffer")?;
 
             // Submit the draw and block until it retires. The colour attachment
             // is left in the render pass's final transfer-src layout, so a later
@@ -2379,7 +2409,7 @@ impl VulkanRenderer {
             // not on every rendered frame.
             let fence_ci = FenceCreateInfo { s_type: STRUCTURE_TYPE_FENCE_CREATE_INFO, p_next: null(), flags: 0 };
             let mut fence = 0u64;
-            check((fns.vkCreateFence)(device, &fence_ci, null(), &mut fence))?;
+            check_named((fns.vkCreateFence)(device, &fence_ci, null(), &mut fence), "vkCreateFence")?;
             let submit = SubmitInfo {
                 s_type: STRUCTURE_TYPE_SUBMIT_INFO,
                 p_next: null(),
@@ -2398,7 +2428,7 @@ impl VulkanRenderer {
             }
             let wait_result = (fns.vkWaitForFences)(device, 1, &fence, 1, u64::MAX);
             (fns.vkDestroyFence)(device, fence, null());
-            check(wait_result)?;
+            check_named(wait_result, "vkWaitForFences")?;
         }
         Ok(())
     }
@@ -2431,7 +2461,8 @@ impl VulkanRenderer {
             p_inheritance_info: null(),
         };
         let rgba8 = unsafe {
-            check((fns.vkBeginCommandBuffer)(cb, &begin))?;
+            (fns.vkResetCommandBuffer)(cb, 0);
+            check_named((fns.vkBeginCommandBuffer)(cb, &begin), "vkBeginCommandBuffer(readback)")?;
 
             // Order the completed colour writes before the transfer read. The
             // layout is already transfer-src; the barrier only fixes access.
@@ -2475,11 +2506,11 @@ impl VulkanRenderer {
                 cb, image, LAYOUT_TRANSFER_SRC_OPTIMAL,
                 readback_buffer, 1, &region,
             );
-            check((fns.vkEndCommandBuffer)(cb))?;
+            check_named((fns.vkEndCommandBuffer)(cb), "vkEndCommandBuffer(readback)")?;
 
             let fence_ci = FenceCreateInfo { s_type: STRUCTURE_TYPE_FENCE_CREATE_INFO, p_next: null(), flags: 0 };
             let mut fence = 0u64;
-            check((fns.vkCreateFence)(device, &fence_ci, null(), &mut fence))?;
+            check_named((fns.vkCreateFence)(device, &fence_ci, null(), &mut fence), "vkCreateFence")?;
             let submit = SubmitInfo {
                 s_type: STRUCTURE_TYPE_SUBMIT_INFO,
                 p_next: null(),
@@ -2498,7 +2529,7 @@ impl VulkanRenderer {
             }
             let wait_result = (fns.vkWaitForFences)(device, 1, &fence, 1, u64::MAX);
             (fns.vkDestroyFence)(device, fence, null());
-            check(wait_result)?;
+            check_named(wait_result, "vkWaitForFences")?;
 
             // Copy the mapped readback buffer out into an owned Vec.
             let mut ptr: *mut c_void = null_mut();
@@ -2712,6 +2743,28 @@ mod tests {
         assert_eq!(
             pick_memory_type(&desktop, 0b11, &[MEMORY_PROPERTY_DEVICE_LOCAL], true),
             Some(0)
+        );
+    }
+
+    /// A reused command buffer must be reset between recordings, and the pool
+    /// has to be created with RESET_COMMAND_BUFFER for that to be legal.
+    ///
+    /// The atlas upload records the buffer once; the first frame then records
+    /// it again. lavapipe tolerated that, Adreno answered the second
+    /// vkBeginCommandBuffer with VK_ERROR_INITIALIZATION_FAILED (-3), which the
+    /// host reported as "render frame failed" and disabled itself.
+    #[test]
+    fn command_pool_allows_individual_buffer_resets() {
+        assert_eq!(COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER, 0x0000_0002);
+        let src = include_str!("vulkan.rs");
+        assert!(
+            src.contains("flags: COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER,"),
+            "command pool must be created with the reset flag"
+        );
+        let resets = src.matches("(fns.vkResetCommandBuffer)(").count();
+        assert!(
+            resets >= 3,
+            "every reused recording (atlas, frame, readback) must reset first, found {resets}"
         );
     }
 
