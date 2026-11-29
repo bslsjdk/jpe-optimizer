@@ -976,13 +976,14 @@ fn check_named(code: i32, what: &'static str) -> Result<(), RenderError> {
     if code == VK_SUCCESS {
         return Ok(());
     }
-    let label = format!(" at {what} ({code})");
     match vk_err(code) {
-        RenderError::BackendUnavailable(m) => {
-            Err(RenderError::BackendUnavailable(m + &label))
-        }
-        RenderError::Unsupported(m) => Err(RenderError::Unsupported(m + &label)),
-        other => other,
+        RenderError::BackendUnavailable(m) => Err(RenderError::BackendUnavailable(format!(
+            "{m} at {what} ({code})"
+        ))),
+        RenderError::Unsupported(m) => Err(RenderError::Unsupported(format!(
+            "{m} at {what} ({code})"
+        ))),
+        other => Err(other),
     }
 }
 
@@ -1692,8 +1693,8 @@ impl VulkanRenderer {
                 submitted
             };
             (fns.vkDestroyFence)(device, fence, null());
-            check(submitted)?;
-            check(waited)?;
+            check_named(submitted, "vkQueueSubmit(atlas)")?;
+            check_named(waited, "vkWaitForFences(atlas)")?;
 
             (fns.vkDestroyBuffer)(device, staging, null());
             (fns.vkFreeMemory)(device, staging_memory, null());
@@ -2424,7 +2425,7 @@ impl VulkanRenderer {
             let submit_result = (fns.vkQueueSubmit)(self.queue, 1, &submit, fence);
             if submit_result != VK_SUCCESS {
                 (fns.vkDestroyFence)(device, fence, null());
-                return Err(vk_err(submit_result));
+                return check_named(submit_result, "vkQueueSubmit");
             }
             let wait_result = (fns.vkWaitForFences)(device, 1, &fence, 1, u64::MAX);
             (fns.vkDestroyFence)(device, fence, null());
@@ -2525,7 +2526,7 @@ impl VulkanRenderer {
             let submit_result = (fns.vkQueueSubmit)(queue, 1, &submit, fence);
             if submit_result != VK_SUCCESS {
                 (fns.vkDestroyFence)(device, fence, null());
-                return Err(vk_err(submit_result));
+                return check_named(submit_result, "vkQueueSubmit");
             }
             let wait_result = (fns.vkWaitForFences)(device, 1, &fence, 1, u64::MAX);
             (fns.vkDestroyFence)(device, fence, null());
