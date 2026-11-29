@@ -1737,8 +1737,22 @@ impl VulkanRenderer {
         image: u64,
         preferences: &[u32],
     ) -> Result<u64, RenderError> {
+        eprintln!(
+            "jpe-vk-mem: types={} flags={:?} prefs={:?}",
+            self.memory_properties.memory_type_count,
+            self.memory_properties.memory_types[..(self.memory_properties.memory_type_count as usize).min(32)]
+                .iter()
+                .map(|t| t.property_flags)
+                .collect::<Vec<_>>(),
+            preferences
+        );
         let mut req: MemoryRequirements = unsafe { zeroed() };
+        eprintln!("jpe-vk-mem: get-requirements image={:#x}", image);
         unsafe { (self.fns.vkGetImageMemoryRequirements)(self.device, image, &mut req) };
+        eprintln!(
+            "jpe-vk-mem: size={} align={} bits={:#x}",
+            req.size, req.alignment, req.memory_type_bits
+        );
         let Some(index) = self.memory_type(req.memory_type_bits, preferences, true) else {
             return Err(RenderError::BackendUnavailable(
                 "vulkan: driver allows no memory type for this image",
@@ -1756,9 +1770,12 @@ impl VulkanRenderer {
             memory_type_index: index,
         };
         let mut memory = 0u64;
+        eprintln!("jpe-vk-mem: allocate index={} size={} lazy={}", index, ai.allocation_size, lazy);
         unsafe {
             check((self.fns.vkAllocateMemory)(self.device, &ai, null(), &mut memory))?;
+            eprintln!("jpe-vk-mem: allocated={:#x}", memory);
             check((self.fns.vkBindImageMemory)(self.device, image, memory, 0))?;
+            eprintln!("jpe-vk-mem: bound");
         }
         Ok(memory)
     }
