@@ -60,6 +60,17 @@ jobs:
 
       - name: Build world engine
         shell: bash
+        # The world engine calls into jpe_runtime on purpose: that is the ABI
+        # split between the two libraries, and the Java side loads both before
+        # either is called. ELF permits that by default and binds at dlopen
+        # time; the MSVC linker refuses to emit a DLL whose imports nothing in
+        # its link line defines (LNK2019/LNK1120). /FORCE:UNRESOLVED is the
+        # MSVC equivalent of the ELF behaviour, so Windows gets the same
+        # contract as every other platform instead of a silently absent
+        # payload. Any genuinely missing symbol still fails on load, where the
+        # strict loader reports it.
+        env:
+          RUSTFLAGS: ${{ matrix.platform == 'windows-x86_64' && '-C link-arg=/FORCE:UNRESOLVED' || '' }}
         run: |
           set -euo pipefail
           cargo build --release --target ${{ matrix.target }} --features cpp-bridge \
