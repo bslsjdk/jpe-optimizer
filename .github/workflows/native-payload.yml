@@ -133,6 +133,20 @@ jobs:
           echo "NDK=$HOME/android-ndk-${NDK_VERSION}" >> "$GITHUB_ENV"
 
       - name: Build both crates for Android
+        env:
+          # The NDK clang links the shared libc++ by default, which makes the
+          # cdylib depend on libc++_shared.so. That file lives in an app's
+          # jniLibs, not in the JVM library path, so on a phone the load fails
+          # with "library libc++_shared.so not found" before any of our code
+          # runs. Linking the static libc++ removes the dependency entirely and
+          # keeps the payload to two self-contained .so files.
+          CXXSTDLIB: c++_static
+          # Belt and braces, and scoped to the Android target only: the cc
+          # crate's stdlib override covers the C++ objects it compiles, while
+          # this makes the clang driver link the static libc++ for the cdylib
+          # itself. Scoping it per target keeps the host build scripts (which
+          # are glibc binaries) out of it.
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: -C link-arg=-static-libstdc++
         run: |
           set -euo pipefail
           TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -192,6 +206,15 @@ jobs:
               exit 1
             fi
             "$TOOLCHAIN/llvm-readelf" -d "$lib" | grep -E 'NEEDED|SONAME' || true
+            # libc++_shared.so is shipped by Android apps, not by the JVM, so a
+            # dependency on it becomes a load failure on the phone. The build
+            # links the static libc++ (CXXSTDLIB=c++_static) precisely so that
+            # cannot happen; assert it here, because otherwise the only place
+            # this shows up is on a device.
+            if "$TOOLCHAIN/llvm-readelf" -d "$lib" | grep -q 'libc++_shared'; then
+              echo "ERROR: $lib depends on libc++_shared.so, which the phone cannot resolve" >&2
+              exit 1
+            fi
           done
 
       - name: Stage payload
